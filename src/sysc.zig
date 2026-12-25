@@ -5,8 +5,14 @@
 //! `libs/ra8_hal/inc/ra8_target_model.h`, `libs/ra8_hal/inc/ra8_system_regs.h`,
 //! and `libs/ra8_hal/inc/ra8_reset_regs.h`.
 
-/// R_SYSTEM base address.
+const bus = @import("bus.zig");
+
+/// R_SYSTEM Secure base address.
 pub const base: u32 = 0x4001_E000;
+/// R_SYSTEM Non-Secure IDAU alias base address.
+pub const ns_base: u32 = base + bus.idau_ns_alias_offset;
+/// R_SYSTEM register aperture size (4 KiB).
+pub const window_size: u32 = 0x1000;
 
 /// Register offsets within R_SYSTEM.
 pub const offset = struct {
@@ -42,3 +48,43 @@ pub const lococr: u32 = base + offset.lococr;
 pub const rstsr0: u32 = base + offset.rstsr0;
 pub const syrstmsk0: u32 = base + offset.syrstmsk0;
 pub const sosccr: u32 = base + offset.sosccr;
+
+/// True if `addr` falls within the Secure R_SYSTEM 4 KiB window.
+pub fn contains(addr: u32) bool {
+    const end: u64 = @as(u64, base) + window_size;
+    return addr >= base and @as(u64, addr) < end;
+}
+
+/// True if `addr` falls within the Non-Secure R_SYSTEM 4 KiB alias window.
+pub fn containsNs(addr: u32) bool {
+    const end: u64 = @as(u64, ns_base) + window_size;
+    return addr >= ns_base and @as(u64, addr) < end;
+}
+
+/// Compute the Secure R_SYSTEM register address for `reg_offset`, or `null`
+/// if `reg_offset >= window_size`.
+pub fn addrForOffset(reg_offset: u16) ?u32 {
+    if (reg_offset >= window_size) return null;
+    return base + @as(u32, reg_offset);
+}
+
+/// Compute the Non-Secure R_SYSTEM alias address for `reg_offset`, or `null`
+/// if `reg_offset >= window_size`.
+pub fn nsAddrForOffset(reg_offset: u16) ?u32 {
+    if (reg_offset >= window_size) return null;
+    return ns_base + @as(u32, reg_offset);
+}
+
+/// Return the register offset within Secure R_SYSTEM for `addr`, or `null`
+/// if `addr` lies outside `[base, base + window_size)`.
+pub fn offsetOfAddr(addr: u32) ?u16 {
+    if (!contains(addr)) return null;
+    return @intCast(addr - base);
+}
+
+/// Return the register offset within Non-Secure R_SYSTEM for `addr`, or `null`
+/// if `addr` lies outside `[ns_base, ns_base + window_size)`.
+pub fn offsetOfNsAddr(addr: u32) ?u16 {
+    if (!containsNs(addr)) return null;
+    return @intCast(addr - ns_base);
+}

@@ -8,7 +8,44 @@
 pub const DeviceId = enum(u16) {
     ra8d2 = 0x8D2,
     ra8p1 = 0x8F1,
+
+    /// Decode a raw 16-bit numeric device ID, returning `null` for unknown values.
+    pub fn fromRaw(id: u16) ?DeviceId {
+        return switch (id) {
+            0x8D2 => .ra8d2,
+            0x8F1 => .ra8p1,
+            else => null,
+        };
+    }
+
+    /// Return the stable numeric backing value of this device ID.
+    pub fn raw(self: DeviceId) u16 {
+        return @backingInt(self);
+    }
+
+    /// Return the canonical lowercase ASCII identifier for this device.
+    pub fn name(self: DeviceId) []const u8 {
+        return switch (self) {
+            .ra8d2 => "ra8d2",
+            .ra8p1 => "ra8p1",
+        };
+    }
+
+    /// Parse an exact lowercase ASCII device name, returning `null` on mismatch.
+    pub fn parseName(text: []const u8) ?DeviceId {
+        if (eqlAscii(text, "ra8d2")) return .ra8d2;
+        if (eqlAscii(text, "ra8p1")) return .ra8p1;
+        return null;
+    }
 };
+
+fn eqlAscii(a: []const u8, b: []const u8) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |ca, cb| {
+        if (ca != cb) return false;
+    }
+    return true;
+}
 
 /// On-chip and external memory window bases and software allocation floors.
 pub const mem = struct {
@@ -40,3 +77,55 @@ pub const capacity = struct {
     pub const m33_scache_bytes: u32 = 0x0000_4000;
     pub const sram_island_bytes: u32 = 0x0020_0000;
 };
+
+/// Errors detected by `validateGeometry`.
+pub const GeometryError = error{
+    ZeroCapacity,
+    NonPowerOfTwoCapacity,
+    FloorExceedsCapacity,
+    SramIslandMismatch,
+};
+
+fn isPow2(val: u32) bool {
+    return val != 0 and (val & (val - 1)) == 0;
+}
+
+/// Validate SoC allocation floors and silicon bank capacity invariants.
+pub fn validateGeometry() GeometryError!void {
+    if (capacity.user_sram_bytes == 0) return error.ZeroCapacity;
+    const pow2_banks = [_]u32{
+        capacity.mram_bytes,
+        capacity.m85_itcm_bytes,
+        capacity.m85_dtcm_bytes,
+        capacity.m85_icache_bytes,
+        capacity.m85_dcache_bytes,
+        capacity.m33_ctcm_bytes,
+        capacity.m33_stcm_bytes,
+        capacity.m33_ccache_bytes,
+        capacity.m33_scache_bytes,
+        capacity.sram_island_bytes,
+    };
+    for (pow2_banks) |bank| {
+        if (bank == 0) return error.ZeroCapacity;
+        if (!isPow2(bank)) return error.NonPowerOfTwoCapacity;
+    }
+
+    if (mem.mram_size == 0 or mem.sram_size == 0 or mem.itcm_size == 0 or mem.dtcm_size == 0) {
+        return error.ZeroCapacity;
+    }
+    if (mem.mram_size > capacity.mram_bytes) return error.FloorExceedsCapacity;
+    if (mem.sram_size > capacity.user_sram_bytes) return error.FloorExceedsCapacity;
+    if (mem.itcm_size > capacity.m85_itcm_bytes) return error.FloorExceedsCapacity;
+    if (mem.dtcm_size > capacity.m85_dtcm_bytes) return error.FloorExceedsCapacity;
+
+    const total_ram: u64 = @as(u64, capacity.user_sram_bytes) +
+        @as(u64, capacity.m85_itcm_bytes) +
+        @as(u64, capacity.m85_dtcm_bytes) +
+        @as(u64, capacity.m33_ctcm_bytes) +
+        @as(u64, capacity.m33_stcm_bytes);
+    if (total_ram != capacity.sram_island_bytes) return error.SramIslandMismatch;
+}
+
+comptime {
+    if (validateGeometry()) |_| {} else |_| @compileError("invalid ra8_target_model device geometry");
+}
