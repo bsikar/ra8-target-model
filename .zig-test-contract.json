@@ -10,5 +10,5 @@
     "src/seam_symbols.zig",
     "src/sysc.zig"
   ],
-  "minimum_tests": 10
+  "minimum_tests": 24
 }
