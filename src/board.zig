@@ -1,9 +1,7 @@
 //! SPDX-License-Identifier: MIT
 //! Copyright (c) 2026 Brighton Sikarskie
 //!
-//! Board physical memory maps for EK-RA8D2 and RA8P1, matching
-//! `libs/ra8_board_ek_ra8d2/inc/ra8_board_memmap.h` and
-//! `libs/ra8_board_ra8p1/inc/ra8_board_memmap.h`.
+//! Board physical memory maps for EK-RA8D2, RA8P1, FPB-RA8E1, and FPB-RA4T1.
 
 const bus = @import("bus.zig");
 const device = @import("device.zig");
@@ -157,11 +155,13 @@ pub const BoardMemmap = struct {
         };
     }
 
-    /// Return the canonical board memory map for `id`.
-    pub fn fromDeviceId(id: device.DeviceId) BoardMemmap {
+    /// Return the canonical dual-core board memory map for `id`, or `null`
+    /// for single-core MCUs (see `SingleCoreBoardMemmap.fromDeviceId`).
+    pub fn fromDeviceId(id: device.DeviceId) ?BoardMemmap {
         return switch (id) {
             .ra8d2 => ek_ra8d2,
             .ra8p1 => ra8p1,
+            .ra8e1, .ra4t1 => null,
         };
     }
 
@@ -234,7 +234,79 @@ pub const ra8p1 = BoardMemmap{
     .ns_sram = .{ .base = 0x3210_0000, .size = 0x000A_0000 },
 };
 
+/// Linker-script and silicon memory regions for a single-core RA board
+/// (`fpb_ra8e1`, `fpb_ra4t1`).
+pub const SingleCoreBoardMemmap = struct {
+    code_flash: Region,
+    data_flash: Region,
+    sram: Region,
+    itcm: ?Region = null,
+    dtcm: ?Region = null,
+    standby_sram: ?Region = null,
+
+    /// Return the canonical single-core board memory map for `id`, or `null`
+    /// for dual-core MCUs (see `BoardMemmap.fromDeviceId`).
+    pub fn fromDeviceId(id: device.DeviceId) ?SingleCoreBoardMemmap {
+        return switch (id) {
+            .ra8e1 => fpb_ra8e1,
+            .ra4t1 => fpb_ra4t1,
+            .ra8d2, .ra8p1 => null,
+        };
+    }
+
+    /// Validate all declared regions: non-empty, 32-bit in-bounds, aligned to
+    /// `min_region_alignment`, Secure-view (`bit[28] == 0`), and pairwise
+    /// non-overlapping.
+    pub fn validate(self: SingleCoreBoardMemmap) ValidationError!void {
+        const candidates = [6]?Region{
+            self.code_flash,
+            self.data_flash,
+            self.sram,
+            self.itcm,
+            self.dtcm,
+            self.standby_sram,
+        };
+        var present: [6]Region = undefined;
+        var count: usize = 0;
+        for (candidates) |maybe_r| {
+            const r = maybe_r orelse continue;
+            if (r.isEmpty()) return error.EmptyRegion;
+            if (!r.isValid32()) return error.AddressSpaceOverflow;
+            if (!r.isAligned(min_region_alignment)) return error.UnalignedRegion;
+            if ((r.base & bus.idau_ns_alias_offset) != 0) return error.InvalidSecureAliasBit;
+            present[count] = r;
+            count += 1;
+        }
+        for (0..count) |i| {
+            for (i + 1..count) |j| {
+                if (present[i].overlaps(present[j])) return error.OverlappingPhysicalRegions;
+            }
+        }
+    }
+};
+
+/// Renesas FPB-RA8E1 (`R7FA8E1AFDCFB`, single-core Cortex-M85) memory map
+/// (`R01UH1129EJ0110` / `R20UT5474EG0100`). Note: RA8E1 has no SRAM0 at `0x2200_0000`.
+pub const fpb_ra8e1 = SingleCoreBoardMemmap{
+    .code_flash = .{ .base = 0x0200_0000, .size = 1024 * 1024 },
+    .data_flash = .{ .base = 0x2700_0000, .size = 12 * 1024 },
+    .sram = .{ .base = 0x2206_0000, .size = 512 * 1024 },
+    .itcm = .{ .base = 0x0000_0000, .size = 16 * 1024 },
+    .dtcm = .{ .base = 0x2000_0000, .size = 16 * 1024 },
+    .standby_sram = .{ .base = 0x2600_0000, .size = 1024 },
+};
+
+/// Renesas FPB-RA4T1 (`R7FA4T1BB3CFM`, single-core Cortex-M33) memory map
+/// (`R01UH0999EJ0140` / `R20UT5524EG0100`).
+pub const fpb_ra4t1 = SingleCoreBoardMemmap{
+    .code_flash = .{ .base = 0x0000_0000, .size = 256 * 1024 },
+    .data_flash = .{ .base = 0x0800_0000, .size = 4 * 1024 },
+    .sram = .{ .base = 0x2000_0000, .size = 40 * 1024 },
+};
+
 comptime {
     if (ek_ra8d2.validate()) |_| {} else |_| @compileError("invalid ek_ra8d2 board memmap");
     if (ra8p1.validate()) |_| {} else |_| @compileError("invalid ra8p1 board memmap");
+    if (fpb_ra8e1.validate()) |_| {} else |_| @compileError("invalid fpb_ra8e1 board memmap");
+    if (fpb_ra4t1.validate()) |_| {} else |_| @compileError("invalid fpb_ra4t1 board memmap");
 }

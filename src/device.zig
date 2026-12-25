@@ -4,16 +4,20 @@
 //! SoC identity, memory window bases, supported allocation sizes, and silicon
 //! bank capacities.
 
-/// Stable numeric identity of each supported RA8 device.
+/// Stable numeric identity of each supported Renesas RA MCU.
 pub const DeviceId = enum(u16) {
     ra8d2 = 0x8D2,
     ra8p1 = 0x8F1,
+    ra8e1 = 0x8E1,
+    ra4t1 = 0x471,
 
     /// Decode a raw 16-bit numeric device ID, returning `null` for unknown values.
     pub fn fromRaw(id: u16) ?DeviceId {
         return switch (id) {
             0x8D2 => .ra8d2,
             0x8F1 => .ra8p1,
+            0x8E1 => .ra8e1,
+            0x471 => .ra4t1,
             else => null,
         };
     }
@@ -28,6 +32,8 @@ pub const DeviceId = enum(u16) {
         return switch (self) {
             .ra8d2 => "ra8d2",
             .ra8p1 => "ra8p1",
+            .ra8e1 => "ra8e1",
+            .ra4t1 => "ra4t1",
         };
     }
 
@@ -35,7 +41,41 @@ pub const DeviceId = enum(u16) {
     pub fn parseName(text: []const u8) ?DeviceId {
         if (eqlAscii(text, "ra8d2")) return .ra8d2;
         if (eqlAscii(text, "ra8p1")) return .ra8p1;
+        if (eqlAscii(text, "ra8e1")) return .ra8e1;
+        if (eqlAscii(text, "ra4t1")) return .ra4t1;
         return null;
+    }
+
+    /// Number of Arm Cortex-M CPU cores integrated in this MCU.
+    pub fn coreCount(self: DeviceId) u8 {
+        return switch (self) {
+            .ra8d2, .ra8p1 => 2,
+            .ra8e1, .ra4t1 => 1,
+        };
+    }
+
+    /// True if this MCU includes a Cortex-M85 core.
+    pub fn hasM85(self: DeviceId) bool {
+        return switch (self) {
+            .ra8d2, .ra8p1, .ra8e1 => true,
+            .ra4t1 => false,
+        };
+    }
+
+    /// True if this MCU includes a Cortex-M33 core.
+    pub fn hasM33(self: DeviceId) bool {
+        return switch (self) {
+            .ra8d2, .ra8p1, .ra4t1 => true,
+            .ra8e1 => false,
+        };
+    }
+
+    /// True if this MCU includes an integrated Ethos-U55 NPU.
+    pub fn hasNpu(self: DeviceId) bool {
+        return switch (self) {
+            .ra8p1 => true,
+            .ra8d2, .ra8e1, .ra4t1 => false,
+        };
     }
 };
 

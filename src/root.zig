@@ -1,7 +1,7 @@
 //! SPDX-License-Identifier: MIT
 //! Copyright (c) 2026 Brighton Sikarskie
 //!
-//! Pure-Zig target model for the RA8D2 / RA8P1 firmware and host tooling
+//! Pure-Zig target model for the RA8D2 / RA8P1 / RA8E1 / RA4T1 firmware and host tooling
 //! (RA8FW-306). Publishes board memory maps, SoC memory geometry, bus /
 //! security-attribution / PPB bases, derived SYSC register addresses, and
 //! canonical ELF / linker / RTOS seam symbol names.
@@ -326,7 +326,7 @@ const unit_tests = struct {
                 valid_count += 1;
             }
         }
-        try std.testing.expectEqual(@as(usize, 2), valid_count);
+        try std.testing.expectEqual(@as(usize, 4), valid_count);
 
         // Adversarial name parsing checks.
         const bad_names = [_][]const u8{
@@ -454,10 +454,18 @@ const unit_tests = struct {
     }
 
     test "BoardMemmap.validate rejects every malformed schema variant and fromDeviceId maps canonically" {
-        try tm.board.BoardMemmap.fromDeviceId(.ra8d2).validate();
-        try tm.board.BoardMemmap.fromDeviceId(.ra8p1).validate();
-        try std.testing.expectEqual(tm.board.ek_ra8d2, tm.board.BoardMemmap.fromDeviceId(.ra8d2));
-        try std.testing.expectEqual(tm.board.ra8p1, tm.board.BoardMemmap.fromDeviceId(.ra8p1));
+        const d2_map = tm.board.BoardMemmap.fromDeviceId(.ra8d2) orelse return error.TestUnexpectedResult;
+        const p1_map = tm.board.BoardMemmap.fromDeviceId(.ra8p1) orelse return error.TestUnexpectedResult;
+        try d2_map.validate();
+        try p1_map.validate();
+        try std.testing.expectEqual(tm.board.ek_ra8d2, d2_map);
+        try std.testing.expectEqual(tm.board.ra8p1, p1_map);
+        try std.testing.expectEqual(@as(?tm.board.BoardMemmap, null), tm.board.BoardMemmap.fromDeviceId(.ra8e1));
+        try std.testing.expectEqual(@as(?tm.board.BoardMemmap, null), tm.board.BoardMemmap.fromDeviceId(.ra4t1));
+        try std.testing.expectEqual(@as(?tm.board.SingleCoreBoardMemmap, tm.board.fpb_ra8e1), tm.board.SingleCoreBoardMemmap.fromDeviceId(.ra8e1));
+        try std.testing.expectEqual(@as(?tm.board.SingleCoreBoardMemmap, tm.board.fpb_ra4t1), tm.board.SingleCoreBoardMemmap.fromDeviceId(.ra4t1));
+        try std.testing.expectEqual(@as(?tm.board.SingleCoreBoardMemmap, null), tm.board.SingleCoreBoardMemmap.fromDeviceId(.ra8d2));
+        try std.testing.expectEqual(@as(?tm.board.SingleCoreBoardMemmap, null), tm.board.SingleCoreBoardMemmap.fromDeviceId(.ra8p1));
 
         // 1. EmptyRegion
         var bad = tm.board.ek_ra8d2;
@@ -657,5 +665,88 @@ const unit_tests = struct {
                 }
             }
         }
+    }
+
+    test "DeviceId covers all 4 MCUs with architecture helpers and safe decoding" {
+        const cases = [_]struct {
+            id: tm.device.DeviceId,
+            raw: u16,
+            name: []const u8,
+            cores: u8,
+            m85: bool,
+            m33: bool,
+            npu: bool,
+        }{
+            .{ .id = .ra8d2, .raw = 0x8D2, .name = "ra8d2", .cores = 2, .m85 = true, .m33 = true, .npu = false },
+            .{ .id = .ra8p1, .raw = 0x8F1, .name = "ra8p1", .cores = 2, .m85 = true, .m33 = true, .npu = true },
+            .{ .id = .ra8e1, .raw = 0x8E1, .name = "ra8e1", .cores = 1, .m85 = true, .m33 = false, .npu = false },
+            .{ .id = .ra4t1, .raw = 0x471, .name = "ra4t1", .cores = 1, .m85 = false, .m33 = true, .npu = false },
+        };
+        for (cases) |c| {
+            try std.testing.expectEqual(c.raw, c.id.raw());
+            try std.testing.expectEqual(@as(?tm.device.DeviceId, c.id), tm.device.DeviceId.fromRaw(c.raw));
+            try std.testing.expectEqualStrings(c.name, c.id.name());
+            try std.testing.expectEqual(@as(?tm.device.DeviceId, c.id), tm.device.DeviceId.parseName(c.name));
+            try std.testing.expectEqual(c.cores, c.id.coreCount());
+            try std.testing.expectEqual(c.m85, c.id.hasM85());
+            try std.testing.expectEqual(c.m33, c.id.hasM33());
+            try std.testing.expectEqual(c.npu, c.id.hasNpu());
+        }
+        try std.testing.expectEqual(@as(?tm.device.DeviceId, null), tm.device.DeviceId.fromRaw(0x0000));
+        try std.testing.expectEqual(@as(?tm.device.DeviceId, null), tm.device.DeviceId.fromRaw(0x8E2));
+        try std.testing.expectEqual(@as(?tm.device.DeviceId, null), tm.device.DeviceId.parseName("RA8E1"));
+        try std.testing.expectEqual(@as(?tm.device.DeviceId, null), tm.device.DeviceId.parseName("fpb-ra4t1"));
+    }
+
+    test "SingleCoreBoardMemmap pins FPB-RA8E1 and FPB-RA4T1 memory geometry" {
+        const e1 = tm.board.fpb_ra8e1;
+        try e1.validate();
+        try std.testing.expectEqual(@as(u32, 0x0200_0000), e1.code_flash.base);
+        try std.testing.expectEqual(@as(u32, 1024 * 1024), e1.code_flash.size);
+        try std.testing.expectEqual(@as(u32, 0x2206_0000), e1.sram.base);
+        try std.testing.expectEqual(@as(u32, 512 * 1024), e1.sram.size);
+        try std.testing.expect(!e1.sram.contains(0x2200_0000));
+        try std.testing.expectEqual(@as(u32, 0x2700_0000), e1.data_flash.base);
+        try std.testing.expectEqual(@as(u32, 12 * 1024), e1.data_flash.size);
+        const e1_itcm = e1.itcm orelse return error.TestUnexpectedResult;
+        const e1_dtcm = e1.dtcm orelse return error.TestUnexpectedResult;
+        const e1_stby = e1.standby_sram orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x0000_0000, .size = 16 * 1024 }, e1_itcm);
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x2000_0000, .size = 16 * 1024 }, e1_dtcm);
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x2600_0000, .size = 1024 }, e1_stby);
+
+        const t1 = tm.board.fpb_ra4t1;
+        try t1.validate();
+        try std.testing.expectEqual(@as(u32, 0x0000_0000), t1.code_flash.base);
+        try std.testing.expectEqual(@as(u32, 256 * 1024), t1.code_flash.size);
+        try std.testing.expectEqual(@as(u32, 0x0800_0000), t1.data_flash.base);
+        try std.testing.expectEqual(@as(u32, 4 * 1024), t1.data_flash.size);
+        try std.testing.expectEqual(@as(u32, 0x2000_0000), t1.sram.base);
+        try std.testing.expectEqual(@as(u32, 40 * 1024), t1.sram.size);
+        try std.testing.expectEqual(@as(?tm.board.Region, null), t1.itcm);
+        try std.testing.expectEqual(@as(?tm.board.Region, null), t1.dtcm);
+        try std.testing.expectEqual(@as(?tm.board.Region, null), t1.standby_sram);
+    }
+
+    test "SingleCoreBoardMemmap.validate rejects malformed mutations" {
+        var empty_flash = tm.board.fpb_ra4t1;
+        empty_flash.code_flash.size = 0;
+        try std.testing.expectError(error.EmptyRegion, empty_flash.validate());
+
+        var overflow = tm.board.fpb_ra4t1;
+        overflow.sram = .{ .base = 0xFFFF_FF00, .size = 0x200 };
+        try std.testing.expectError(error.AddressSpaceOverflow, overflow.validate());
+
+        var unaligned = tm.board.fpb_ra8e1;
+        unaligned.sram.base += 4;
+        try std.testing.expectError(error.UnalignedRegion, unaligned.validate());
+
+        var ns_bit = tm.board.fpb_ra8e1;
+        ns_bit.sram.base |= tm.bus.idau_ns_alias_offset;
+        try std.testing.expectError(error.InvalidSecureAliasBit, ns_bit.validate());
+
+        var overlap = tm.board.fpb_ra8e1;
+        overlap.dtcm = .{ .base = overlap.sram.base, .size = 0x1000 };
+        try std.testing.expectError(error.OverlappingPhysicalRegions, overlap.validate());
     }
 };
