@@ -14,6 +14,30 @@ pub const Region = struct {
     pub fn end(self: Region) u64 {
         return @as(u64, self.base) + self.size;
     }
+
+    /// True if `addr` falls within the half-open interval `[base, end())`.
+    pub fn contains(self: Region, addr: u32) bool {
+        if (self.size == 0) return false;
+        const a: u64 = addr;
+        return a >= self.base and a < self.end();
+    }
+
+    /// True if the half-open interval `[addr, addr + len)` lies wholly within
+    /// `[base, end())` without `u32` wraparound. Empty regions contain nothing.
+    pub fn containsRange(self: Region, addr: u32, len: u32) bool {
+        if (self.size == 0) return false;
+        const start: u64 = addr;
+        const stop: u64 = start + len;
+        if (len == 0) return start >= self.base and start < self.end();
+        return start >= self.base and stop <= self.end();
+    }
+
+    /// True if two non-empty regions share at least one address. Adjacent
+    /// regions (`a.end() == b.base`) and empty regions do not overlap.
+    pub fn overlaps(self: Region, other: Region) bool {
+        if (self.size == 0 or other.size == 0) return false;
+        return @as(u64, self.base) < other.end() and @as(u64, other.base) < self.end();
+    }
 };
 
 /// Linker-script memory regions for an RA8 board.
