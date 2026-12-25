@@ -5,13 +5,6 @@ Pure-Zig zero-dependency Renesas RA target model covering `RA8D2`, `RA8P1`,
 [bsikar/ra8-emulator](https://github.com/bsikar/ra8-emulator), and
 [bsikar/ra8-ereader](https://github.com/bsikar/ra8-ereader).
 
-Publishes:
-- `board`: Dual-core (`ek_ra8d2`, `ra8p1` via `BoardMemmap`) and single-core (`fpb_ra8e1`, `fpb_ra4t1` via `SingleCoreBoardMemmap`) memory maps, overflow-safe `Region` helpers, and comptime `validate()`
-- `bus`: SoC peripheral, IDAU Non-Secure alias, CPSCU/PSCU/SAMON, Armv8-M PPB/SCS bases, and bounds-checked Secure/Non-Secure alias conversion helpers
-- `device`: `DeviceId` (`ra8d2`, `ra8p1`, `ra8e1`, `ra4t1`) raw/name decoding, architecture helpers (`coreCount`, `hasM85`, `hasM33`, `hasNpu`), memory window bases (`mem`), silicon capacities (`capacity`), and `validateGeometry()`
-- `seam_symbols`: Canonical ELF, linker, DFU, widget debug, and RTOS / module seam symbol names (`all` catalog and identifier validators)
-- `sysc`: Derived `R_SYSTEM` base (`0x4001_E000`), Non-Secure alias base, register offsets/addresses, and window-checked offset/address helpers
-
 ## How to Use
 
 Fetch and pin `v0.1.1` in `build.zig.zon` (`.fingerprint = 0xe926d4588da5df3d`, `.dependencies = .{}`):
@@ -47,6 +40,14 @@ pub fn main() !void {
     std.debug.assert(tm.sysc.addrForOffset(tm.sysc.offset.sckdivcr) == tm.sysc.sckdivcr);
 }
 ```
+
+## Modules
+
+- `board`: Dual-core (`ek_ra8d2`, `ra8p1` via `BoardMemmap`) and single-core (`fpb_ra8e1`, `fpb_ra4t1` via `SingleCoreBoardMemmap`) memory maps, overflow-safe `Region` helpers, and comptime `validate()`
+- `bus`: SoC peripheral, IDAU Non-Secure alias, CPSCU/PSCU/SAMON, Armv8-M PPB/SCS bases, and bounds-checked Secure/Non-Secure alias conversion helpers
+- `device`: `DeviceId` (`ra8d2`, `ra8p1`, `ra8e1`, `ra4t1`) raw/name decoding, architecture helpers (`coreCount`, `hasM85`, `hasM33`, `hasNpu`), memory window bases (`mem`), silicon capacities (`capacity`), and `validateGeometry()`
+- `seam_symbols`: Canonical ELF, linker, DFU, widget debug, and RTOS / module seam symbol names (`all` catalog and identifier validators)
+- `sysc`: Derived `R_SYSTEM` base (`0x4001_E000`), Non-Secure alias base, register offsets/addresses, and window-checked offset/address helpers
 
 ## Testing
 
