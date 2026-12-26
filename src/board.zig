@@ -46,60 +46,26 @@ pub const Region = struct {
         return a >= self.base and a < self.end();
     }
 
-    /// True if the half-open interval `[addr, addr + len)` lies wholly within
-    /// `[base, end())` without `u32` wraparound. Empty regions contain nothing.
-    pub fn containsRange(self: Region, addr: u32, len: u32) bool {
-        if (self.size == 0) return false;
-        const start: u64 = addr;
-        const stop: u64 = start + len;
-        if (len == 0) return start >= self.base and start < self.end();
-        return start >= self.base and stop <= self.end();
-    }
-
-    /// True if non-empty region `other` lies wholly inside non-empty `self`.
-    pub fn containsRegion(self: Region, other: Region) bool {
-        if (self.size == 0 or other.size == 0) return false;
-        return @as(u64, other.base) >= self.base and other.end() <= self.end();
-    }
-
     /// True if two non-empty regions share at least one address. Adjacent
     /// regions (`a.end() == b.base`) and empty regions do not overlap.
     pub fn overlaps(self: Region, other: Region) bool {
         if (self.size == 0 or other.size == 0) return false;
         return @as(u64, self.base) < other.end() and @as(u64, other.base) < self.end();
     }
-
-    /// Return the byte offset `addr - base` if `addr` lies inside `self`, else `null`.
-    pub fn offsetOf(self: Region, addr: u32) ?u32 {
-        if (!self.contains(addr)) return null;
-        return addr - self.base;
-    }
-
-    /// Return a checked sub-region `[base + offset, base + offset + len)` within
-    /// a valid 32-bit region without `u32` overflow, or `null` if out of bounds.
-    pub fn subrange(self: Region, offset: u32, len: u32) ?Region {
-        if (!self.isValid32()) return null;
-        const rel_end: u64 = @as(u64, offset) + len;
-        if (rel_end > self.size) return null;
-        const sub_base: u64 = @as(u64, self.base) + offset;
-        if (sub_base >= address_space_end) return null;
-        return .{ .base = @intCast(sub_base), .size = len };
-    }
-
-    /// Return the overlapping intersection of two non-empty regions, or `null`
-    /// if they are disjoint, adjacent, or either is empty.
-    pub fn intersect(self: Region, other: Region) ?Region {
-        if (!self.overlaps(other)) return null;
-        const lo: u64 = @max(@as(u64, self.base), @as(u64, other.base));
-        const hi: u64 = @min(self.end(), other.end());
-        return .{
-            .base = @intCast(lo),
-            .size = @intCast(hi - lo),
-        };
-    }
 };
 
-/// Schema validation errors returned by `BoardMemmap.validate`.
+fn idauToSecure(addr: u32) ?u32 {
+    if (addr >= bus.idau_low_space_limit) return null;
+    if ((addr & bus.idau_ns_alias_offset) == 0) return null;
+    return addr & ~bus.idau_ns_alias_offset;
+}
+
+fn withinWindow(r: Region, win_base: u32, win_size: u32) bool {
+    if (r.size == 0 or win_size == 0) return false;
+    return @as(u64, r.base) >= win_base and r.end() <= @as(u64, win_base) + win_size;
+}
+
+/// Schema validation errors returned by `BoardMemmap.validate` and `SingleCoreBoardMemmap.validate`.
 pub const ValidationError = error{
     EmptyRegion,
     AddressSpaceOverflow,
@@ -107,12 +73,13 @@ pub const ValidationError = error{
     OverlappingPhysicalRegions,
     InvalidSecureAliasBit,
     InvalidNoinitPlacement,
+    ExceedsSiliconCapacity,
     InvalidNsAliasBit,
     InvalidNsSramBacking,
     InvalidNsMramBacking,
 };
 
-/// Linker-script memory regions for an RA8 board.
+/// Linker-script memory regions for a dual-core RA8 board.
 pub const BoardMemmap = struct {
     mram: Region,
     ofs_cfg: Region,
@@ -165,8 +132,8 @@ pub const BoardMemmap = struct {
         };
     }
 
-    /// Validate structural, alignment, address-space, disjointness, and
-    /// TrustZone / IDAU alias backing invariants for this board memory map.
+    /// Validate structural, alignment, address-space, disjointness, silicon
+    /// capacity, and TrustZone / IDAU alias backing invariants.
     pub fn validate(self: BoardMemmap) ValidationError!void {
         const all_regs = self.allRegions();
         for (all_regs) |r| {
@@ -185,11 +152,20 @@ pub const BoardMemmap = struct {
 
         if (@as(u64, self.noinit.base) != self.sram.end()) return error.InvalidNoinitPlacement;
 
-        const ns_mram_base = bus.idauToSecure(self.ns_mram.base) orelse return error.InvalidNsAliasBit;
-        const ns_sram_base = bus.idauToSecure(self.ns_sram.base) orelse return error.InvalidNsAliasBit;
+        if (!withinWindow(self.mram, device.mem.mram_base, device.capacity.mram_bytes) or
+            !withinWindow(self.itcm, device.mem.itcm_base, device.capacity.m85_itcm_bytes) or
+            !withinWindow(self.dtcm, device.mem.dtcm_base, device.capacity.m85_dtcm_bytes) or
+            !withinWindow(self.sram, device.mem.sram_base, device.capacity.user_sram_bytes) or
+            !withinWindow(self.noinit, device.mem.sram_base, device.capacity.user_sram_bytes))
+        {
+            return error.ExceedsSiliconCapacity;
+        }
+
+        const ns_mram_base = idauToSecure(self.ns_mram.base) orelse return error.InvalidNsAliasBit;
+        const ns_sram_base = idauToSecure(self.ns_sram.base) orelse return error.InvalidNsAliasBit;
 
         const ns_mram_phys = Region{ .base = ns_mram_base, .size = self.ns_mram.size };
-        if (!self.mram.containsRegion(ns_mram_phys) or
+        if (!withinWindow(ns_mram_phys, self.mram.base, self.mram.size) or
             self.ofs_cfg.overlaps(ns_mram_phys) or
             self.ofs_otp.overlaps(ns_mram_phys))
         {
@@ -197,11 +173,13 @@ pub const BoardMemmap = struct {
         }
 
         const ns_sram_phys = Region{ .base = ns_sram_base, .size = self.ns_sram.size };
-        if (self.sram.overlaps(ns_sram_phys) or
-            self.noinit.overlaps(ns_sram_phys) or
-            @as(u64, ns_sram_phys.base) != self.noinit.end())
+        if (@as(u64, ns_sram_phys.base) != self.noinit.end() or
+            !withinWindow(ns_sram_phys, device.mem.sram_base, device.mem.sram_size))
         {
             return error.InvalidNsSramBacking;
+        }
+        for (phys) |r| {
+            if (r.overlaps(ns_sram_phys)) return error.InvalidNsSramBacking;
         }
     }
 };
@@ -220,19 +198,8 @@ pub const ek_ra8d2 = BoardMemmap{
     .ns_sram = .{ .base = 0x3210_0000, .size = 0x000A_0000 },
 };
 
-/// Renesas RA8P1 (R7KA8P1KFLCAC) target board memory map.
-pub const ra8p1 = BoardMemmap{
-    .mram = .{ .base = 0x0200_0000, .size = 0x0010_0000 },
-    .ofs_cfg = .{ .base = 0x02C9_F000, .size = 0x0000_0800 },
-    .ofs_otp = .{ .base = 0x02E0_7000, .size = 0x0001_1000 },
-    .itcm = .{ .base = 0x0000_0000, .size = 0x0001_0000 },
-    .dtcm = .{ .base = 0x2000_0000, .size = 0x0001_0000 },
-    .sram = .{ .base = 0x2200_0000, .size = 0x000F_FF00 },
-    .noinit = .{ .base = 0x220F_FF00, .size = 0x0000_0100 },
-    .sdram = .{ .base = 0x6800_0000, .size = 0x0400_0000 },
-    .ns_mram = .{ .base = 0x1208_0000, .size = 0x0008_0000 },
-    .ns_sram = .{ .base = 0x3210_0000, .size = 0x000A_0000 },
-};
+/// Renesas RA8P1 (R7KA8P1KFLCAC) target board memory map (shares EK-RA8D2 layout).
+pub const ra8p1: BoardMemmap = ek_ra8d2;
 
 /// Linker-script and silicon memory regions for a single-core RA board
 /// (`fpb_ra8e1`, `fpb_ra4t1`).

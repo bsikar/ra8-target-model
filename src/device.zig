@@ -1,8 +1,8 @@
 //! SPDX-License-Identifier: MIT
 //! Copyright (c) 2026 Brighton Sikarskie
 //!
-//! SoC identity, memory window bases, supported allocation sizes, and silicon
-//! bank capacities.
+//! SoC identity, dual-core RA8 memory window bases, supported allocation
+//! floors, and silicon bank capacities.
 
 /// Stable numeric identity of each supported Renesas RA MCU.
 pub const DeviceId = enum(u16) {
@@ -87,7 +87,9 @@ fn eqlAscii(a: []const u8, b: []const u8) bool {
     return true;
 }
 
-/// On-chip and external memory window bases and software allocation floors.
+/// Dual-core RA8 (`RA8D2` / `RA8P1`) on-chip and external memory window bases
+/// and software allocation floors. Single-core `RA8E1` and `RA4T1` geometry
+/// lives in `board.fpb_ra8e1` and `board.fpb_ra4t1`.
 pub const mem = struct {
     pub const mram_base: u32 = 0x0200_0000;
     pub const itcm_base: u32 = 0x0000_0000;
@@ -103,7 +105,8 @@ pub const mem = struct {
     pub const dtcm_size: u32 = 0x0001_0000;
 };
 
-/// Silicon capacities (bytes) of each memory / cache / TCM bank.
+/// Dual-core RA8 (`RA8D2` / `RA8P1`) silicon capacities (bytes) of each
+/// memory, cache, and TCM bank.
 pub const capacity = struct {
     pub const mram_bytes: u32 = 0x0010_0000;
     pub const user_sram_bytes: u32 = 0x001A_0000;
@@ -118,22 +121,13 @@ pub const capacity = struct {
     pub const sram_island_bytes: u32 = 0x0020_0000;
 };
 
-/// Errors detected by `validateGeometry`.
-pub const GeometryError = error{
-    ZeroCapacity,
-    NonPowerOfTwoCapacity,
-    FloorExceedsCapacity,
-    SramIslandMismatch,
-};
-
 fn isPow2(val: u32) bool {
     return val != 0 and (val & (val - 1)) == 0;
 }
 
-/// Validate SoC allocation floors and silicon bank capacity invariants.
-pub fn validateGeometry() GeometryError!void {
-    if (capacity.user_sram_bytes == 0) return error.ZeroCapacity;
-    const pow2_banks = [_]u32{
+comptime {
+    if (capacity.user_sram_bytes == 0) @compileError("zero user_sram_bytes");
+    for ([_]u32{
         capacity.mram_bytes,
         capacity.m85_itcm_bytes,
         capacity.m85_dtcm_bytes,
@@ -144,28 +138,18 @@ pub fn validateGeometry() GeometryError!void {
         capacity.m33_ccache_bytes,
         capacity.m33_scache_bytes,
         capacity.sram_island_bytes,
-    };
-    for (pow2_banks) |bank| {
-        if (bank == 0) return error.ZeroCapacity;
-        if (!isPow2(bank)) return error.NonPowerOfTwoCapacity;
+    }) |bank| {
+        if (!isPow2(bank)) @compileError("non-power-of-two silicon bank capacity");
     }
-
-    if (mem.mram_size == 0 or mem.sram_size == 0 or mem.itcm_size == 0 or mem.dtcm_size == 0) {
-        return error.ZeroCapacity;
+    if (mem.mram_size == 0 or mem.mram_size > capacity.mram_bytes or
+        mem.sram_size == 0 or mem.sram_size > capacity.user_sram_bytes or
+        mem.itcm_size == 0 or mem.itcm_size > capacity.m85_itcm_bytes or
+        mem.dtcm_size == 0 or mem.dtcm_size > capacity.m85_dtcm_bytes)
+    {
+        @compileError("allocation floor out of silicon capacity bounds");
     }
-    if (mem.mram_size > capacity.mram_bytes) return error.FloorExceedsCapacity;
-    if (mem.sram_size > capacity.user_sram_bytes) return error.FloorExceedsCapacity;
-    if (mem.itcm_size > capacity.m85_itcm_bytes) return error.FloorExceedsCapacity;
-    if (mem.dtcm_size > capacity.m85_dtcm_bytes) return error.FloorExceedsCapacity;
-
     const total_ram: u64 = @as(u64, capacity.user_sram_bytes) +
-        @as(u64, capacity.m85_itcm_bytes) +
-        @as(u64, capacity.m85_dtcm_bytes) +
-        @as(u64, capacity.m33_ctcm_bytes) +
-        @as(u64, capacity.m33_stcm_bytes);
-    if (total_ram != capacity.sram_island_bytes) return error.SramIslandMismatch;
-}
-
-comptime {
-    if (validateGeometry()) |_| {} else |_| @compileError("invalid ra8_target_model device geometry");
+        capacity.m85_itcm_bytes + capacity.m85_dtcm_bytes +
+        capacity.m33_ctcm_bytes + capacity.m33_stcm_bytes;
+    if (total_ram != capacity.sram_island_bytes) @compileError("sram_island_bytes mismatch");
 }

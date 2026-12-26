@@ -20,7 +20,7 @@ const tm = b.dependency("ra8_target_model", .{}).module("ra8_target_model");
 exe.root_module.addImport("ra8_target_model", tm);
 ```
 
-Minimal `device`, `board`, `bus`, and `sysc` lookup and Non-Secure alias conversion example:
+Minimal `device`, `board`, and `sysc` lookup example:
 
 ```zig
 const std = @import("std");
@@ -32,22 +32,21 @@ pub fn main() !void {
 
     const dual = tm.board.BoardMemmap.fromDeviceId(dev) orelse return error.UnsupportedBoard;
     try dual.validate();
-    const e1 = tm.board.SingleCoreBoardMemmap.fromDeviceId(.ra8e1) orelse return error.UnsupportedBoard;
-    try e1.validate();
+    const t1 = tm.board.SingleCoreBoardMemmap.fromDeviceId(.ra4t1) orelse return error.UnsupportedBoard;
+    try t1.validate();
 
-    const ns_sysc = tm.bus.periphToNonSecure(tm.sysc.base) orelse return error.InvalidAddress;
-    std.debug.assert(ns_sysc == tm.sysc.ns_base);
-    std.debug.assert(tm.sysc.addrForOffset(tm.sysc.offset.sckdivcr) == tm.sysc.sckdivcr);
+    std.debug.assert(tm.sysc.prcrFor(.ra8d2) == 0x4001_E3FA);
+    std.debug.assert(tm.sysc.prcrFor(.ra4t1) == 0x4001_E3FE);
 }
 ```
 
 ## Modules
 
-- `board`: Dual-core (`ek_ra8d2`, `ra8p1` via `BoardMemmap`) and single-core (`fpb_ra8e1`, `fpb_ra4t1` via `SingleCoreBoardMemmap`) memory maps, overflow-safe `Region` helpers, and comptime `validate()`
-- `bus`: SoC peripheral, IDAU Non-Secure alias, CPSCU/PSCU/SAMON, Armv8-M PPB/SCS bases, and bounds-checked Secure/Non-Secure alias conversion helpers
-- `device`: `DeviceId` (`ra8d2`, `ra8p1`, `ra8e1`, `ra4t1`) raw/name decoding, architecture helpers (`coreCount`, `hasM85`, `hasM33`, `hasNpu`), memory window bases (`mem`), silicon capacities (`capacity`), and `validateGeometry()`
+- `board`: Dual-core (`ek_ra8d2`, `ra8p1` via `BoardMemmap`) and single-core (`fpb_ra8e1`, `fpb_ra4t1` via `SingleCoreBoardMemmap`) memory maps, `Region` bounds/overlap helpers, and comptime `validate()`
+- `bus`: SoC peripheral, IDAU Non-Secure alias, CPSCU/PSCU/SAMON, and Armv8-M PPB/SCS base constants
+- `device`: `DeviceId` (`ra8d2`, `ra8p1`, `ra8e1`, `ra4t1`) raw/name decoding, architecture helpers (`coreCount`, `hasM85`, `hasM33`, `hasNpu`), and dual-core RA8 memory window bases (`mem`) and silicon capacities (`capacity`)
 - `seam_symbols`: Canonical ELF, linker, DFU, widget debug, and RTOS / module seam symbol names (`all` catalog and identifier validators)
-- `sysc`: Derived `R_SYSTEM` base (`0x4001_E000`), Non-Secure alias base, register offsets/addresses, and window-checked offset/address helpers
+- `sysc`: Derived `R_SYSTEM` base (`0x4001_E000`), Non-Secure alias base, RA8 and `ra4t1` register offsets/addresses, and device-aware `prcrOffsetFor` / `prcrFor`
 
 ## Testing
 
