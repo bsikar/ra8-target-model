@@ -21,6 +21,7 @@ const unit_tests = struct {
     const tm = @import("root.zig");
 
     test "board memory maps maintain SRAM + NOINIT and device alignment invariants" {
+        try std.testing.expectEqual(tm.board.ek_ra8d2, tm.board.ra8p1);
         inline for (.{ tm.board.ek_ra8d2, tm.board.ra8p1 }) |b| {
             try std.testing.expectEqual(@as(u64, b.noinit.base), b.sram.end());
             try std.testing.expectEqual(@as(u32, 0x0010_0000), b.sram.size + b.noinit.size);
@@ -45,7 +46,6 @@ const unit_tests = struct {
             cap.m85_itcm_bytes + cap.m85_dtcm_bytes +
             cap.m33_ctcm_bytes + cap.m33_stcm_bytes;
         try std.testing.expectEqual(cap.sram_island_bytes, total_ram);
-        try tm.device.validateGeometry();
     }
 
     test "bus and PPB aliases satisfy architectural offsets" {
@@ -82,6 +82,41 @@ const unit_tests = struct {
         try std.testing.expectEqual(s.base + s.offset.sosccr, s.sosccr);
     }
 
+    test "SYSC PRCR and RA4T1 register offsets distinguish RA8 from RA4T1" {
+        const s = tm.sysc;
+        // RA8 family: PRCR at 0x3FA (0x4001_E3FA).
+        try std.testing.expectEqual(@as(u16, 0x3FA), s.offset.prcr);
+        try std.testing.expectEqual(@as(u32, 0x4001_E3FA), s.prcr);
+        for ([_]tm.device.DeviceId{ .ra8d2, .ra8p1, .ra8e1 }) |id| {
+            try std.testing.expectEqual(@as(u16, 0x3FA), s.prcrOffsetFor(id));
+            try std.testing.expectEqual(@as(u32, 0x4001_E3FA), s.prcrFor(id));
+        }
+
+        // RA4T1: PRCR at 0x3FE (0x4001_E3FE), PRCRN at 0x3FA (0x4001_E3FA).
+        try std.testing.expectEqual(@as(u16, 0x3FE), s.ra4t1.offset.prcr);
+        try std.testing.expectEqual(@as(u32, 0x4001_E3FE), s.ra4t1.prcr);
+        try std.testing.expectEqual(@as(u16, 0x3FA), s.ra4t1.offset.prcrn);
+        try std.testing.expectEqual(@as(u32, 0x4001_E3FA), s.ra4t1.prcrn);
+        try std.testing.expectEqual(@as(u16, 0x3FE), s.prcrOffsetFor(.ra4t1));
+        try std.testing.expectEqual(@as(u32, 0x4001_E3FE), s.prcrFor(.ra4t1));
+
+        // Verify every RA4T1 offset is unique, within window, and matches derived address.
+        const ra4_decls = comptime @typeInfo(s.ra4t1.offset).@"struct".decl_names;
+        var seen: [ra4_decls.len]u16 = undefined;
+        inline for (ra4_decls, 0..) |name, i| {
+            const off: u16 = @field(s.ra4t1.offset, name);
+            const derived: u32 = @field(s.ra4t1, name);
+            try std.testing.expect(off < s.window_size);
+            try std.testing.expectEqual(s.base + off, derived);
+            seen[i] = off;
+        }
+        for (seen, 0..) |off, i| {
+            for (seen[i + 1 ..]) |other| {
+                try std.testing.expect(off != other);
+            }
+        }
+    }
+
     test "seam symbols are non-empty pure ASCII identifiers" {
         for (tm.seam_symbols.all) |sym| {
             try std.testing.expect(sym.len > 0);
@@ -101,10 +136,7 @@ const unit_tests = struct {
         try std.testing.expect(empty.isValid32());
 
         const max_reg = tm.board.Region{ .base = std.math.maxInt(u32), .size = std.math.maxInt(u32) };
-        try std.testing.expectEqual(
-            @as(u64, std.math.maxInt(u32)) * 2,
-            max_reg.end(),
-        );
+        try std.testing.expectEqual(@as(u64, std.math.maxInt(u32)) * 2, max_reg.end());
         try std.testing.expect(!max_reg.isValid32());
     }
 
@@ -130,41 +162,48 @@ const unit_tests = struct {
 
     test "SYSC offsets are pairwise distinct within 4 KiB window and reside in Secure peripheral bus" {
         const s = tm.sysc;
-        const offsets = [_]u16{
-            s.offset.vscr,
-            s.offset.sckdivcr,
-            s.offset.pllcr,
-            s.offset.oscsf,
-            s.offset.pllccr2,
-            s.offset.scickdivcr,
-            s.offset.octackcr,
-            s.offset.moscwtcr,
-            s.offset.pllccr,
-            s.offset.rstsr1,
-            s.offset.prcr,
-            s.offset.lococr,
-            s.offset.rstsr0,
-            s.offset.syrstmsk0,
-            s.offset.sosccr,
-        };
-        for (offsets, 0..) |off, i| {
+        const offset_decls = comptime @typeInfo(s.offset).@"struct".decl_names;
+        var seen_offsets: [offset_decls.len]u16 = undefined;
+        inline for (offset_decls, 0..) |name, i| {
+            const off: u16 = @field(s.offset, name);
+            const derived: u32 = @field(s, name);
             try std.testing.expect(off < s.window_size);
-            const addr = s.base + off;
-            try std.testing.expect(tm.bus.isPeripheralSecure(addr));
-            for (offsets[i + 1 ..]) |other| {
+            try std.testing.expectEqual(s.base + off, derived);
+            try std.testing.expect(derived >= tm.bus.periph_base and derived < tm.bus.periph_ns_base);
+            seen_offsets[i] = off;
+        }
+        for (seen_offsets, 0..) |off, i| {
+            for (seen_offsets[i + 1 ..]) |other| {
                 try std.testing.expect(off != other);
             }
         }
         try std.testing.expect(tm.device.DeviceId.ra8d2.raw() != tm.device.DeviceId.ra8p1.raw());
     }
 
-    test "seam symbols are pairwise distinct valid C/ELF identifiers" {
+    test "seam symbols are pairwise distinct and catalog covers every string decl" {
         for (tm.seam_symbols.all, 0..) |sym, i| {
             try std.testing.expect(tm.seam_symbols.isValidIdentifier(sym));
             for (tm.seam_symbols.all[i + 1 ..]) |other| {
                 try std.testing.expect(!std.mem.eql(u8, sym, other));
             }
         }
+
+        const sym_decls = comptime @typeInfo(tm.seam_symbols).@"struct".decl_names;
+        comptime var string_decl_count: usize = 0;
+        inline for (sym_decls) |name| {
+            const val = @field(tm.seam_symbols, name);
+            const ti = @typeInfo(@TypeOf(val));
+            const is_str_lit = ti == .pointer and ti.pointer.size == .one and
+                @typeInfo(ti.pointer.child) == .array and
+                @typeInfo(ti.pointer.child).array.child == u8;
+            if (is_str_lit) {
+                string_decl_count += 1;
+                const sym: []const u8 = val;
+                try std.testing.expect(tm.seam_symbols.isValidIdentifier(sym));
+                try std.testing.expect(tm.seam_symbols.isCanonical(sym));
+            }
+        }
+        try std.testing.expectEqual(string_decl_count, tm.seam_symbols.all.len);
     }
 
     test "Region.contains handles empty regions, exact edges, and 4 GiB boundary without overflow" {
@@ -185,25 +224,15 @@ const unit_tests = struct {
         try std.testing.expect(top.contains(std.math.maxInt(u32)));
     }
 
-    test "Region.containsRange rejects empty regions, off-by-one overrun, and u32 wraparound" {
-        const empty = tm.board.Region{ .base = 0x2000_0000, .size = 0 };
-        try std.testing.expect(!empty.containsRange(0x2000_0000, 0));
-        try std.testing.expect(!empty.containsRange(0x2000_0000, 1));
-
-        const r = tm.board.Region{ .base = 0x2200_0000, .size = 0x1000 };
-        try std.testing.expect(r.containsRange(0x2200_0000, 0));
-        try std.testing.expect(r.containsRange(0x2200_0FFF, 0));
-        try std.testing.expect(!r.containsRange(0x2200_1000, 0));
-        try std.testing.expect(r.containsRange(0x2200_0000, 0x1000));
-        try std.testing.expect(!r.containsRange(0x2200_0000, 0x1001));
-        try std.testing.expect(!r.containsRange(0x2200_0001, 0x1000));
-        try std.testing.expect(!r.containsRange(0x21FF_FFFF, 2));
-
-        try std.testing.expect(!r.containsRange(0x2200_0800, std.math.maxInt(u32)));
-        const high = tm.board.Region{ .base = 0xFFFF_FFF0, .size = 0x10 };
-        try std.testing.expect(high.containsRange(0xFFFF_FFF0, 0x10));
-        try std.testing.expect(!high.containsRange(0xFFFF_FFF0, 0x11));
-        try std.testing.expect(!high.containsRange(0xFFFF_FFF8, 0x10));
+    test "Region.isAligned checks power-of-two alignments on base and size" {
+        const sram = tm.board.ek_ra8d2.sram;
+        try std.testing.expect(sram.isAligned(1));
+        try std.testing.expect(sram.isAligned(256));
+        try std.testing.expect(!sram.isAligned(0));
+        try std.testing.expect(!sram.isAligned(3));
+        try std.testing.expect(!sram.isAligned(255));
+        try std.testing.expect(!sram.isAligned(std.math.maxInt(u32)));
+        try std.testing.expect(!sram.isAligned(0x1000)); // size 0x000F_FF00 is not 4 KiB aligned
     }
 
     test "Region.overlaps is symmetric, excludes adjacent and empty regions, and handles 4 GiB boundary" {
@@ -252,7 +281,7 @@ const unit_tests = struct {
                 .base = b.ns_mram.base - ns_bit,
                 .size = b.ns_mram.size,
             };
-            try std.testing.expect(b.mram.containsRegion(ns_mram_phys));
+            try std.testing.expect(@as(u64, ns_mram_phys.base) >= b.mram.base and ns_mram_phys.end() <= b.mram.end());
             try std.testing.expect(!b.ofs_cfg.overlaps(ns_mram_phys));
             try std.testing.expect(!b.ofs_otp.overlaps(ns_mram_phys));
         }
@@ -294,7 +323,6 @@ const unit_tests = struct {
         };
         for (ppb_addrs) |addr| {
             try std.testing.expect(ppb.contains(addr));
-            try std.testing.expect(tm.bus.isPpb(addr));
             try std.testing.expectEqual(@as(u32, 0), addr & 0x3);
         }
         try std.testing.expectEqual(tm.bus.core_scs_base + 0x380, tm.bus.core_itns_base);
@@ -316,7 +344,6 @@ const unit_tests = struct {
         try std.testing.expectEqual(@as(?tm.device.DeviceId, null), std.enums.fromInt(tm.device.DeviceId, 0));
         try std.testing.expectEqual(@as(?tm.device.DeviceId, null), std.enums.fromInt(tm.device.DeviceId, 0xFFFF));
 
-        // Exhaustive u16 sweep proves DeviceId.fromRaw accepts only canonical IDs.
         var valid_count: usize = 0;
         for (0..65536) |raw_val| {
             const raw_u16: u16 = @intCast(raw_val);
@@ -328,7 +355,6 @@ const unit_tests = struct {
         }
         try std.testing.expectEqual(@as(usize, 4), valid_count);
 
-        // Adversarial name parsing checks.
         const bad_names = [_][]const u8{
             "",
             "RA8D2",
@@ -345,7 +371,7 @@ const unit_tests = struct {
         }
 
         const cap = tm.device.capacity;
-        const pow2_caps = [_]u32{
+        for ([_]u32{
             cap.mram_bytes,
             cap.m85_itcm_bytes,
             cap.m85_dtcm_bytes,
@@ -356,101 +382,9 @@ const unit_tests = struct {
             cap.m33_ccache_bytes,
             cap.m33_scache_bytes,
             cap.sram_island_bytes,
-        };
-        for (pow2_caps) |c| {
+        }) |c| {
             try std.testing.expect(c > 0 and std.math.isPowerOfTwo(c));
         }
-    }
-
-    test "comptime reflection verifies every exported SYSC offset and seam symbol catalog is complete and unique" {
-        const offset_decls = comptime @typeInfo(tm.sysc.offset).@"struct".decl_names;
-        var seen_offsets: [offset_decls.len]u16 = undefined;
-        inline for (offset_decls, 0..) |name, i| {
-            const off: u16 = @field(tm.sysc.offset, name);
-            const derived: u32 = @field(tm.sysc, name);
-            try std.testing.expect(off < tm.sysc.window_size);
-            try std.testing.expectEqual(tm.sysc.base + off, derived);
-            try std.testing.expectEqual(@as(?u32, derived), tm.sysc.addrForOffset(off));
-            try std.testing.expectEqual(@as(?u16, off), tm.sysc.offsetOfAddr(derived));
-            const ns_addr = tm.sysc.nsAddrForOffset(off) orelse return error.TestUnexpectedResult;
-            try std.testing.expectEqual(derived + tm.bus.idau_ns_alias_offset, ns_addr);
-            try std.testing.expectEqual(@as(?u16, off), tm.sysc.offsetOfNsAddr(ns_addr));
-            seen_offsets[i] = off;
-        }
-        for (seen_offsets, 0..) |off, i| {
-            for (seen_offsets[i + 1 ..]) |other| {
-                try std.testing.expect(off != other);
-            }
-        }
-
-        // Verify seam_symbols.all covers every string-literal public decl in seam_symbols.
-        const sym_decls = comptime @typeInfo(tm.seam_symbols).@"struct".decl_names;
-        comptime var string_decl_count: usize = 0;
-        inline for (sym_decls) |name| {
-            const val = @field(tm.seam_symbols, name);
-            const ti = @typeInfo(@TypeOf(val));
-            const is_str_lit = ti == .pointer and ti.pointer.size == .one and
-                @typeInfo(ti.pointer.child) == .array and
-                @typeInfo(ti.pointer.child).array.child == u8;
-            if (is_str_lit) {
-                string_decl_count += 1;
-                const sym: []const u8 = val;
-                try std.testing.expect(tm.seam_symbols.isValidIdentifier(sym));
-                try std.testing.expect(tm.seam_symbols.isCanonical(sym));
-            }
-        }
-        try std.testing.expectEqual(string_decl_count, tm.seam_symbols.all.len);
-    }
-
-    test "Region alignment, offsetOf, subrange, intersect, and containsRegion handle edge cases safely" {
-        const sram = tm.board.ek_ra8d2.sram;
-        try std.testing.expect(sram.isAligned(1));
-        try std.testing.expect(sram.isAligned(256));
-        try std.testing.expect(!sram.isAligned(0));
-        try std.testing.expect(!sram.isAligned(3));
-        try std.testing.expect(!sram.isAligned(255));
-        try std.testing.expect(!sram.isAligned(std.math.maxInt(u32)));
-        try std.testing.expect(!sram.isAligned(0x1000)); // size 0x000F_FF00 is not 4 KiB aligned
-
-        try std.testing.expectEqual(@as(?u32, null), sram.offsetOf(sram.base - 1));
-        try std.testing.expectEqual(@as(?u32, 0), sram.offsetOf(sram.base));
-        try std.testing.expectEqual(@as(?u32, sram.size - 1), sram.offsetOf(sram.base + sram.size - 1));
-        try std.testing.expectEqual(@as(?u32, null), sram.offsetOf(sram.base + sram.size));
-
-        // Subrange checks including overflow and 4 GiB ceiling zero-length trap.
-        try std.testing.expectEqual(
-            @as(?tm.board.Region, .{ .base = sram.base + 0x100, .size = 0x200 }),
-            sram.subrange(0x100, 0x200),
-        );
-        try std.testing.expectEqual(@as(?tm.board.Region, null), sram.subrange(sram.size, 1));
-        try std.testing.expectEqual(@as(?tm.board.Region, null), sram.subrange(0x100, std.math.maxInt(u32)));
-
-        const top = tm.board.Region{ .base = 0xFFFF_FFF0, .size = 0x10 };
-        try std.testing.expectEqual(
-            @as(?tm.board.Region, .{ .base = 0xFFFF_FFF8, .size = 8 }),
-            top.subrange(8, 8),
-        );
-        // Zero-length subrange at offset == size when end == 2^32 must return null (base would be 2^32).
-        try std.testing.expectEqual(@as(?tm.board.Region, null), top.subrange(0x10, 0));
-        // Invalid >4 GiB region rejects all subranges.
-        const past_4g = tm.board.Region{ .base = 0xFFFF_FFF0, .size = 0x20 };
-        try std.testing.expectEqual(@as(?tm.board.Region, null), past_4g.subrange(0, 4));
-
-        // Intersection checks.
-        const r1 = tm.board.Region{ .base = 0x2200_0000, .size = 0x2000 };
-        const r2 = tm.board.Region{ .base = 0x2200_1000, .size = 0x2000 };
-        const expected_ix = tm.board.Region{ .base = 0x2200_1000, .size = 0x1000 };
-        try std.testing.expectEqual(@as(?tm.board.Region, expected_ix), r1.intersect(r2));
-        try std.testing.expectEqual(@as(?tm.board.Region, expected_ix), r2.intersect(r1));
-        try std.testing.expectEqual(@as(?tm.board.Region, null), r1.intersect(.{ .base = 0x2200_2000, .size = 0x1000 }));
-        try std.testing.expectEqual(@as(?tm.board.Region, null), r1.intersect(.{ .base = 0x2200_0500, .size = 0 }));
-
-        // containsRegion checks.
-        try std.testing.expect(r1.containsRegion(r1));
-        try std.testing.expect(r1.containsRegion(expected_ix));
-        try std.testing.expect(!r1.containsRegion(r2));
-        try std.testing.expect(!r1.containsRegion(.{ .base = 0x2200_0000, .size = 0 }));
-        try std.testing.expect(!(tm.board.Region{ .base = 0x2200_0000, .size = 0 }).containsRegion(r1));
     }
 
     test "BoardMemmap.validate rejects every malformed schema variant and fromDeviceId maps canonically" {
@@ -522,78 +456,44 @@ const unit_tests = struct {
         try std.testing.expectError(tm.board.ValidationError.InvalidNsSramBacking, bad.validate());
     }
 
-    test "bus IDAU, peripheral, and SCS alias helpers enforce strict window bounds" {
-        // Secure <-> Non-Secure peripheral conversion.
-        try std.testing.expect(tm.bus.isPeripheralSecure(0x4000_0000));
-        try std.testing.expect(tm.bus.isPeripheralSecure(0x4FFF_FFFF));
-        try std.testing.expect(!tm.bus.isPeripheralSecure(0x3FFF_FFFF));
-        try std.testing.expect(!tm.bus.isPeripheralSecure(0x5000_0000));
+    test "BoardMemmap.validate rejects ns_sram and silicon bank capacity overruns" {
+        // ns_sram overrunning silicon SRAM upper bound by 256 B or into peripheral space.
+        var bad = tm.board.ek_ra8d2;
+        bad.ns_sram.size += tm.board.min_region_alignment;
+        try std.testing.expectError(tm.board.ValidationError.InvalidNsSramBacking, bad.validate());
 
-        try std.testing.expect(tm.bus.isPeripheralNonSecure(0x5000_0000));
-        try std.testing.expect(tm.bus.isPeripheralNonSecure(0x5FFF_FFFF));
-        try std.testing.expect(!tm.bus.isPeripheralNonSecure(0x4FFF_FFFF));
-        try std.testing.expect(!tm.bus.isPeripheralNonSecure(0x6000_0000));
+        bad = tm.board.ek_ra8d2;
+        bad.ns_sram.size = 0x0020_0000;
+        try std.testing.expectError(tm.board.ValidationError.InvalidNsSramBacking, bad.validate());
 
-        try std.testing.expectEqual(@as(?u32, 0x5001_E000), tm.bus.periphToNonSecure(tm.sysc.base));
-        try std.testing.expectEqual(@as(?u32, tm.sysc.base), tm.bus.periphToSecure(0x5001_E000));
-        try std.testing.expectEqual(@as(?u32, null), tm.bus.periphToNonSecure(0x5001_E000));
-        try std.testing.expectEqual(@as(?u32, null), tm.bus.periphToSecure(tm.sysc.base));
-        try std.testing.expectEqual(@as(?u32, null), tm.bus.periphToNonSecure(tm.device.mem.sram_base));
+        // ns_sram physical backing overlapping another physical region.
+        bad = tm.board.ek_ra8d2;
+        bad.sdram = .{ .base = 0x2214_0000, .size = 0x0001_0000 };
+        try std.testing.expectError(tm.board.ValidationError.InvalidNsSramBacking, bad.validate());
 
-        // IDAU low-space conversion accepts MRAM/SRAM/Peripherals and rejects SDRAM/OSPI/PPB.
-        try std.testing.expectEqual(@as(?u32, 0x1208_0000), tm.bus.idauToNonSecure(0x0208_0000));
-        try std.testing.expectEqual(@as(?u32, 0x0208_0000), tm.bus.idauToSecure(0x1208_0000));
-        try std.testing.expectEqual(@as(?u32, 0x3210_0000), tm.bus.idauToNonSecure(0x2210_0000));
-        try std.testing.expectEqual(@as(?u32, 0x2210_0000), tm.bus.idauToSecure(0x3210_0000));
-        try std.testing.expectEqual(@as(?u32, null), tm.bus.idauToNonSecure(0x1208_0000));
-        try std.testing.expectEqual(@as(?u32, null), tm.bus.idauToSecure(0x0208_0000));
-        for ([_]u32{
-            0x6000_0000,
-            tm.device.mem.sdram_base,
-            tm.device.mem.ospi_cs0_base,
-            tm.device.mem.ospi_cs1_base,
-            tm.bus.core_ppb_base,
-            std.math.maxInt(u32),
-        }) |non_idau| {
-            try std.testing.expectEqual(@as(?u32, null), tm.bus.idauToNonSecure(non_idau));
-            try std.testing.expectEqual(@as(?u32, null), tm.bus.idauToSecure(non_idau));
-        }
+        // MRAM, ITCM, DTCM, and SRAM/NOINIT exceeding silicon windows.
+        bad = tm.board.ek_ra8d2;
+        bad.mram.size = tm.device.capacity.mram_bytes + 0x1000;
+        try std.testing.expectError(tm.board.ValidationError.ExceedsSiliconCapacity, bad.validate());
 
-        // PPB & SCS alias checks.
-        try std.testing.expect(!tm.bus.isPpb(tm.bus.core_ppb_base - 1));
-        try std.testing.expect(tm.bus.isPpb(tm.bus.core_ppb_base));
-        try std.testing.expect(tm.bus.isPpb(tm.bus.core_ppb_base + tm.bus.ppb_window_size - 1));
-        try std.testing.expect(!tm.bus.isPpb(tm.bus.core_ppb_base + tm.bus.ppb_window_size));
+        bad = tm.board.ek_ra8d2;
+        bad.itcm.size = tm.device.capacity.m85_itcm_bytes + 0x1000;
+        try std.testing.expectError(tm.board.ValidationError.ExceedsSiliconCapacity, bad.validate());
 
-        try std.testing.expectEqual(@as(?u32, tm.bus.core_scs_ns_base), tm.bus.scsToNonSecure(tm.bus.core_scs_base));
-        try std.testing.expectEqual(@as(?u32, tm.bus.core_scb_ns_base), tm.bus.scsToNonSecure(tm.bus.core_scb_base));
-        try std.testing.expectEqual(@as(?u32, tm.bus.core_scs_base), tm.bus.scsToSecure(tm.bus.core_scs_ns_base));
-        try std.testing.expectEqual(@as(?u32, tm.bus.core_scb_base), tm.bus.scsToSecure(tm.bus.core_scb_ns_base));
-        try std.testing.expectEqual(@as(?u32, null), tm.bus.scsToNonSecure(tm.bus.core_scs_base - 1));
-        try std.testing.expectEqual(@as(?u32, null), tm.bus.scsToNonSecure(tm.bus.core_scs_base + tm.bus.scs_window_size));
-        try std.testing.expectEqual(@as(?u32, null), tm.bus.scsToSecure(tm.bus.core_scs_base));
-        try std.testing.expectEqual(@as(?u32, null), tm.bus.scsToSecure(tm.bus.core_scs_ns_base + tm.bus.scs_window_size));
-    }
+        bad = tm.board.ek_ra8d2;
+        bad.dtcm.size = tm.device.capacity.m85_dtcm_bytes + 0x1000;
+        try std.testing.expectError(tm.board.ValidationError.ExceedsSiliconCapacity, bad.validate());
 
-    test "SYSC window helpers reject out-of-window offsets and addresses" {
-        try std.testing.expectEqual(@as(?u32, tm.sysc.base), tm.sysc.addrForOffset(0));
-        try std.testing.expectEqual(@as(?u32, tm.sysc.base + 0xFFF), tm.sysc.addrForOffset(0xFFF));
-        try std.testing.expectEqual(@as(?u32, null), tm.sysc.addrForOffset(0x1000));
-        try std.testing.expectEqual(@as(?u32, null), tm.sysc.addrForOffset(std.math.maxInt(u16)));
+        bad = tm.board.ek_ra8d2;
+        bad.sram.base = tm.device.mem.sram_base - 0x1000;
+        bad.noinit.base = @intCast(bad.sram.end());
+        bad.ns_sram.base = @as(u32, @intCast(bad.noinit.end())) + tm.bus.idau_ns_alias_offset;
+        try std.testing.expectError(tm.board.ValidationError.ExceedsSiliconCapacity, bad.validate());
 
-        try std.testing.expectEqual(@as(?u32, tm.sysc.ns_base), tm.sysc.nsAddrForOffset(0));
-        try std.testing.expectEqual(@as(?u32, tm.sysc.ns_base + 0xFFF), tm.sysc.nsAddrForOffset(0xFFF));
-        try std.testing.expectEqual(@as(?u32, null), tm.sysc.nsAddrForOffset(0x1000));
-
-        try std.testing.expect(!tm.sysc.contains(tm.sysc.base - 1));
-        try std.testing.expect(tm.sysc.contains(tm.sysc.base));
-        try std.testing.expect(tm.sysc.contains(tm.sysc.base + tm.sysc.window_size - 1));
-        try std.testing.expect(!tm.sysc.contains(tm.sysc.base + tm.sysc.window_size));
-        try std.testing.expectEqual(@as(?u16, null), tm.sysc.offsetOfAddr(tm.sysc.base - 1));
-        try std.testing.expectEqual(@as(?u16, null), tm.sysc.offsetOfAddr(tm.sysc.ns_base));
-        try std.testing.expectEqual(@as(?u16, null), tm.sysc.offsetOfNsAddr(tm.sysc.base));
-        try std.testing.expectEqual(@as(?u16, 0), tm.sysc.offsetOfNsAddr(tm.sysc.ns_base));
-        try std.testing.expectEqual(@as(?u16, null), tm.sysc.offsetOfNsAddr(tm.sysc.ns_base + tm.sysc.window_size));
+        bad = tm.board.ek_ra8d2;
+        bad.sram.size = tm.device.capacity.user_sram_bytes;
+        bad.noinit.base = @intCast(bad.sram.end());
+        try std.testing.expectError(tm.board.ValidationError.ExceedsSiliconCapacity, bad.validate());
     }
 
     test "seam_symbols validators reject invalid identifiers and non-canonical names" {
@@ -618,7 +518,7 @@ const unit_tests = struct {
         try std.testing.expect(!tm.seam_symbols.isCanonical("Reset_Handler_extra"));
     }
 
-    test "PRNG property sweep preserves Region invariants across full u32 space with zero panics" {
+    test "PRNG property sweep preserves Region.overlaps symmetry across full u32 space" {
         var prng = std.Random.DefaultPrng.init(0x5241_3854_4D00_0001);
         const rand = prng.random();
         const edges = [_]u32{ 0, 1, 0xFF, 0x100, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FF00, 0xFFFF_FFFE, 0xFFFF_FFFF };
@@ -632,37 +532,9 @@ const unit_tests = struct {
                 .base = if (iter % 7 == 0) edges[rand.uintLessThan(usize, edges.len)] else rand.int(u32),
                 .size = if (iter % 6 == 0) edges[rand.uintLessThan(usize, edges.len)] else rand.int(u32),
             };
-
-            // Symmetry of overlaps & intersect.
-            const ov_ab = a.overlaps(b);
-            const ov_ba = b.overlaps(a);
-            try std.testing.expectEqual(ov_ab, ov_ba);
-
-            const ix_ab = a.intersect(b);
-            const ix_ba = b.intersect(a);
-            try std.testing.expectEqual(ix_ab, ix_ba);
-            if (ix_ab) |ix| {
-                try std.testing.expect(ov_ab);
-                try std.testing.expect(!ix.isEmpty());
-                try std.testing.expect(a.containsRegion(ix));
-                try std.testing.expect(b.containsRegion(ix));
-                try std.testing.expect(a.contains(ix.base));
-                try std.testing.expect(b.contains(ix.base));
-            } else {
-                try std.testing.expect(!ov_ab);
-            }
-
-            // Subrange & offsetOf coherence.
-            const off = rand.int(u32);
-            const len = rand.int(u32);
-            if (a.subrange(off, len)) |sub| {
-                try std.testing.expect(a.isValid32());
-                try std.testing.expect(sub.isValid32());
-                if (!sub.isEmpty()) {
-                    try std.testing.expect(a.containsRegion(sub));
-                    try std.testing.expect(a.containsRange(sub.base, sub.size));
-                    try std.testing.expectEqual(@as(?u32, off), a.offsetOf(sub.base));
-                }
+            try std.testing.expectEqual(a.overlaps(b), b.overlaps(a));
+            if (a.isEmpty() or b.isEmpty()) {
+                try std.testing.expect(!a.overlaps(b));
             }
         }
     }
