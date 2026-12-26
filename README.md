@@ -3,7 +3,7 @@
 Pure-Zig zero-dependency Renesas RA target model covering `RA8D2`, `RA8P1`,
 `RA8E1`, and `RA4T1`, shared by [bsikar/ra8-firmware](https://github.com/bsikar/ra8-firmware),
 [bsikar/ra8-emulator](https://github.com/bsikar/ra8-emulator), and
-[bsikar/ra8-ereader](https://github.com/bsikar/ra8-ereader).
+[bsikar/ra8-dap-ereader](https://github.com/bsikar/ra8-dap-ereader).
 
 ## How to Use
 
@@ -59,4 +59,4 @@ zig build test --summary all
 Part of the RA8 Zig stack alongside [bsikar/fw-rpc](https://github.com/bsikar/fw-rpc),
 [bsikar/zig-mcp](https://github.com/bsikar/zig-mcp), [bsikar/ra8-firmware](https://github.com/bsikar/ra8-firmware),
 [bsikar/ra8-emulator](https://github.com/bsikar/ra8-emulator), and
-[bsikar/ra8-ereader](https://github.com/bsikar/ra8-ereader).
+[bsikar/ra8-dap-ereader](https://github.com/bsikar/ra8-dap-ereader).
