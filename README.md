@@ -7,10 +7,10 @@ Pure-Zig zero-dependency Renesas RA target model covering `RA8D2`, `RA8P1`,
 
 ## How to Use
 
-Fetch and pin `v0.1.1` in `build.zig.zon`:
+Fetch and pin `v0.1.2` in `build.zig.zon`:
 
 ```bash
-zig fetch --save https://github.com/bsikar/ra8-target-model/archive/refs/tags/v0.1.1.tar.gz
+zig fetch --save https://github.com/bsikar/ra8-target-model/archive/refs/tags/v0.1.2.tar.gz
 ```
 
 Wire the module in `build.zig` with empty dependency options so Zig `0.17.0` deduplicates the `ra8_target_model` module cleanly:
