@@ -3,12 +3,15 @@
 //!
 //! Pure-Zig target model for the RA8D2 / RA8P1 / RA8E1 / RA4T1 firmware and host tooling
 //! (RA8FW-306). Publishes board memory maps, SoC memory geometry, bus /
-//! security-attribution / PPB bases, derived SYSC register addresses, and
+//! security-attribution / PPB bases, derived SYSC register addresses,
+//! peripheral counts & MSTP tables, ICU/NVIC IRQ geometry & event numbers, and
 //! canonical ELF / linker / RTOS seam symbol names.
 
 pub const board = @import("board.zig");
 pub const bus = @import("bus.zig");
 pub const device = @import("device.zig");
+pub const irq = @import("irq.zig");
+pub const periph = @import("periph.zig");
 pub const seam_symbols = @import("seam_symbols.zig");
 pub const sysc = @import("sysc.zig");
 
@@ -84,21 +87,25 @@ const unit_tests = struct {
 
     test "SYSC PRCR and RA4T1 register offsets distinguish RA8 from RA4T1" {
         const s = tm.sysc;
-        // RA8 family: PRCR at 0x3FA (0x4001_E3FA).
+        // RA8 family: PRCR at 0x3FA (0x4001_E3FA), PRCR_NS at 0x5001_E3FE (+0x3FE).
         try std.testing.expectEqual(@as(u16, 0x3FA), s.offset.prcr);
         try std.testing.expectEqual(@as(u32, 0x4001_E3FA), s.prcr);
+        try std.testing.expectEqual(@as(u16, 0x3FE), s.prcr_ns_offset);
+        try std.testing.expectEqual(@as(u32, 0x5001_E3FE), s.prcr_ns);
         for ([_]tm.device.DeviceId{ .ra8d2, .ra8p1, .ra8e1 }) |id| {
             try std.testing.expectEqual(@as(u16, 0x3FA), s.prcrOffsetFor(id));
             try std.testing.expectEqual(@as(u32, 0x4001_E3FA), s.prcrFor(id));
+            try std.testing.expectEqual(@as(?u32, 0x5001_E3FE), s.prcrNsFor(id));
         }
 
-        // RA4T1: PRCR at 0x3FE (0x4001_E3FE), PRCRN at 0x3FA (0x4001_E3FA).
+        // RA4T1: PRCR at 0x3FE (0x4001_E3FE), PRCRN at 0x3FA (0x4001_E3FA), no NS alias.
         try std.testing.expectEqual(@as(u16, 0x3FE), s.ra4t1.offset.prcr);
         try std.testing.expectEqual(@as(u32, 0x4001_E3FE), s.ra4t1.prcr);
         try std.testing.expectEqual(@as(u16, 0x3FA), s.ra4t1.offset.prcrn);
         try std.testing.expectEqual(@as(u32, 0x4001_E3FA), s.ra4t1.prcrn);
         try std.testing.expectEqual(@as(u16, 0x3FE), s.prcrOffsetFor(.ra4t1));
         try std.testing.expectEqual(@as(u32, 0x4001_E3FE), s.prcrFor(.ra4t1));
+        try std.testing.expectEqual(@as(?u32, null), s.prcrNsFor(.ra4t1));
 
         // Verify every RA4T1 offset is unique, within window, and matches derived address.
         const ra4_decls = comptime @typeInfo(s.ra4t1.offset).@"struct".decl_names;
@@ -156,7 +163,7 @@ const unit_tests = struct {
             try std.testing.expect(b.ns_mram.base >= b.mram.base + ns_off);
             try std.testing.expect(b.ns_mram.end() <= b.mram.end() + ns_off);
             try std.testing.expect(b.ns_sram.base >= b.sram.base + ns_off);
-            try std.testing.expect(b.ns_sram.end() <= @as(u64, tm.device.mem.sram_base) + tm.device.mem.sram_size + ns_off);
+            try std.testing.expect(b.ns_sram.end() <= @as(u64, tm.device.mem.sram_base) + tm.device.capacity.user_sram_bytes + ns_off);
         }
     }
 
@@ -273,7 +280,7 @@ const unit_tests = struct {
             try std.testing.expect(!b.noinit.overlaps(ns_sram_phys));
             try std.testing.expectEqual(b.noinit.end(), @as(u64, ns_sram_phys.base));
             try std.testing.expectEqual(
-                @as(u64, tm.device.mem.sram_size),
+                @as(u64, tm.device.capacity.user_sram_bytes),
                 @as(u64, b.sram.size) + b.noinit.size + ns_sram_phys.size,
             );
 
@@ -496,6 +503,271 @@ const unit_tests = struct {
         try std.testing.expectError(tm.board.ValidationError.ExceedsSiliconCapacity, bad.validate());
     }
 
+    test "C3: validate catches bit-28 crossings, allows OSPI CS1 0x9000_0000, and blocks MMIO/R_SYSTEM overlap" {
+        // 1. Region starting with bit 28 = 0 whose r.end() - 1 crosses into bit 28 = 1.
+        var bad = tm.board.ek_ra8d2;
+        bad.ofs_cfg = .{ .base = 0x0FFF_F000, .size = 0x2000 };
+        try std.testing.expectError(tm.board.ValidationError.InvalidSecureAliasBit, bad.validate());
+
+        // 2. Region spanning completely across an IDAU NS band (both base & end-1 have bit 28 = 0).
+        bad = tm.board.ek_ra8d2;
+        bad.sdram = .{ .base = 0x2F00_0000, .size = 0x1200_0000 };
+        try std.testing.expectError(tm.board.ValidationError.InvalidSecureAliasBit, bad.validate());
+
+        // 3. NS alias region crossing out of its IDAU bit-28 band.
+        bad = tm.board.ek_ra8d2;
+        bad.ns_mram = .{ .base = 0x1FFF_F000, .size = 0x2000 };
+        try std.testing.expectError(tm.board.ValidationError.InvalidNsAliasBit, bad.validate());
+
+        // 4. Valid OSPI CS0 (0x8000_0000) and CS1 (0x9000_0000, bit 28 = 1 above 0x6000_0000) MUST pass!
+        var with_ospi = tm.board.ek_ra8d2;
+        with_ospi.ospi_cs0 = .{ .base = 0x8000_0000, .size = 64 * 1024 * 1024 };
+        with_ospi.ospi_cs1 = .{ .base = 0x9000_0000, .size = 64 * 1024 * 1024 };
+        try with_ospi.validate();
+
+        // 5. ofs_cfg, ofs_otp, and sdram overlapping R_SYSTEM (0x4001_E000) or PPB (0xE000_0000).
+        bad = tm.board.ek_ra8d2;
+        bad.ofs_cfg = .{ .base = tm.sysc.base, .size = 0x1000 };
+        try std.testing.expectError(tm.board.ValidationError.OverlapsMmio, bad.validate());
+
+        bad = tm.board.ek_ra8d2;
+        bad.ofs_otp = .{ .base = tm.sysc.base, .size = 0x1000 };
+        try std.testing.expectError(tm.board.ValidationError.OverlapsMmio, bad.validate());
+
+        bad = tm.board.ek_ra8d2;
+        bad.sdram = .{ .base = tm.sysc.base, .size = 0x1000 };
+        try std.testing.expectError(tm.board.ValidationError.OverlapsMmio, bad.validate());
+
+        bad = tm.board.ek_ra8d2;
+        bad.sdram = .{ .base = tm.bus.core_ppb_base, .size = 0x1000 };
+        try std.testing.expectError(tm.board.ValidationError.OverlapsMmio, bad.validate());
+
+        // 6. ofs_cfg / ofs_otp / sdram / ospi_cs0 / ospi_cs1 outside architectural windows.
+        bad = tm.board.ek_ra8d2;
+        bad.ofs_cfg = .{ .base = 0x0310_0000, .size = 0x800 };
+        try std.testing.expectError(tm.board.ValidationError.ExceedsSiliconCapacity, bad.validate());
+
+        bad = tm.board.ek_ra8d2;
+        bad.sdram = .{ .base = 0x6800_0000, .size = 0x1000_0000 }; // > 128 MiB SDRAM window
+        try std.testing.expectError(tm.board.ValidationError.ExceedsSiliconCapacity, bad.validate());
+
+        bad = tm.board.ek_ra8d2;
+        bad.ospi_cs1 = .{ .base = 0x8000_0000, .size = 0x1000 }; // wrong CS window
+        try std.testing.expectError(tm.board.ValidationError.ExceedsSiliconCapacity, bad.validate());
+
+        // 7. SingleCoreBoardMemmap catches bit-28 end-crossing and MMIO overlap too.
+        var sc_cross = tm.board.fpb_ra8e1;
+        sc_cross.standby_sram = .{ .base = 0x2FFF_F000, .size = 0x2000 };
+        try std.testing.expectError(tm.board.ValidationError.InvalidSecureAliasBit, sc_cross.validate());
+
+        var sc_mmio = tm.board.fpb_ra4t1;
+        sc_mmio.data_flash = .{ .base = tm.sysc.base, .size = 0x1000 };
+        try std.testing.expectError(tm.board.ValidationError.OverlapsMmio, sc_mmio.validate());
+    }
+
+    test "C4: bus.forDevice and sysc.forDevice model RA4T1 and RA8E1 accurately" {
+        // RA4T1 bus: no 0x5000_0000 NS alias, PSCU 0x400E_0000, MSTP 0x4008_4000, ICU.IELSR0 0x4000_6300.
+        const b4 = tm.bus.forDevice(.ra4t1);
+        try std.testing.expectEqual(@as(u32, 0x4000_0000), b4.periph_base);
+        try std.testing.expectEqual(@as(?u32, null), b4.periph_ns_base);
+        try std.testing.expectEqual(@as(?u32, null), b4.idau_ns_alias_offset);
+        try std.testing.expectEqual(@as(?u32, null), b4.cpscu_base);
+        try std.testing.expectEqual(@as(?u32, null), b4.mstp_ns_base);
+        try std.testing.expectEqual(@as(u32, 0x400E_0000), b4.pscu_base);
+        try std.testing.expectEqual(@as(u32, 0x400E_0004), b4.pscu_psarb);
+        try std.testing.expectEqual(@as(u32, 0x4008_4000), b4.mstp_base);
+        try std.testing.expectEqual(@as(u32, 0x4000_6000), b4.icu_base);
+        try std.testing.expectEqual(@as(u32, 0x4000_6300), b4.icu_ielsr0);
+        try std.testing.expectEqual(@as(?u32, null), b4.toNonSecurePeriph(0x4001_E000));
+
+        // RA8 bus (RA8D2 / RA8P1 / RA8E1): NS alias 0x5000_0000, PSCU 0x4020_4000, MSTP 0x4020_3000, IELSR0 0x4000_C300.
+        for ([_]tm.device.DeviceId{ .ra8d2, .ra8p1, .ra8e1 }) |id| {
+            const b8 = tm.bus.forDevice(id);
+            try std.testing.expectEqual(@as(?u32, 0x5000_0000), b8.periph_ns_base);
+            try std.testing.expectEqual(@as(?u32, 0x4000_8000), b8.cpscu_base);
+            try std.testing.expectEqual(@as(u32, 0x4020_4000), b8.pscu_base);
+            try std.testing.expectEqual(@as(u32, 0x4020_3000), b8.mstp_base);
+            try std.testing.expectEqual(@as(?u32, 0x5020_3000), b8.mstp_ns_base);
+            try std.testing.expectEqual(@as(u32, 0x4000_C300), b8.icu_ielsr0);
+            try std.testing.expectEqual(@as(?u32, 0x5001_E000), b8.toNonSecurePeriph(0x4001_E000));
+            try std.testing.expectEqual(@as(?u32, null), b8.toNonSecurePeriph(0x5001_E000));
+        }
+
+        // RA4T1 SYSC: no ns_base, PRCR 0x4001_E3FE, PRCRN 0x4001_E3FA, shifted pllccr/lococr/rstsr0/sosccr.
+        const s4 = tm.sysc.forDevice(.ra4t1);
+        try std.testing.expectEqual(@as(u32, 0x4001_E000), s4.base);
+        try std.testing.expectEqual(@as(?u32, null), s4.ns_base);
+        try std.testing.expectEqual(@as(u32, 0x4001_E3FE), s4.prcr);
+        try std.testing.expectEqual(@as(?u32, null), s4.prcr_ns);
+        try std.testing.expectEqual(@as(?u32, 0x4001_E3FA), s4.prcrn);
+        try std.testing.expectEqual(@as(u32, 0x4001_E028), s4.pllccr);
+        try std.testing.expectEqual(@as(u32, 0x4001_E410), s4.rstsr0);
+        try std.testing.expectEqual(@as(u32, 0x4001_E480), s4.sosccr);
+        try std.testing.expectEqual(@as(u32, 0x4001_E490), s4.lococr);
+        try std.testing.expectEqual(@as(?u32, null), s4.vscr);
+
+        // RA8E1 (and RA8D2/RA8P1) SYSC: PRCR_S 0x4001_E3FA, PRCR_NS 0x5001_E3FE (+0x3FE).
+        const se1 = tm.sysc.forDevice(.ra8e1);
+        try std.testing.expectEqual(@as(?u32, 0x5001_E000), se1.ns_base);
+        try std.testing.expectEqual(@as(u32, 0x4001_E3FA), se1.prcr);
+        try std.testing.expectEqual(@as(?u32, 0x5001_E3FE), se1.prcr_ns);
+        try std.testing.expectEqual(@as(?u32, null), se1.prcrn);
+        try std.testing.expectEqual(@as(u32, 0x4001_E0AC), se1.pllccr);
+        try std.testing.expectEqual(@as(u32, 0x4001_E400), se1.lococr);
+        try std.testing.expectEqual(@as(u32, 0x4001_EA40), se1.rstsr0);
+        try std.testing.expectEqual(@as(u32, 0x4001_EC00), se1.sosccr);
+    }
+
+    test "M2: device clock ceilings and per-MCU SRAM bank layouts match silicon" {
+        try std.testing.expectEqual(@as(u32, 1_000_000_000), tm.device.DeviceId.ra8d2.cpu0MaxHz());
+        try std.testing.expectEqual(@as(u32, 250_000_000), tm.device.DeviceId.ra8d2.cpu1MaxHz());
+        try std.testing.expectEqual(@as(u32, 1_000_000_000), tm.device.DeviceId.ra8p1.cpu0MaxHz());
+        try std.testing.expectEqual(@as(u32, 250_000_000), tm.device.DeviceId.ra8p1.cpu1MaxHz());
+        try std.testing.expectEqual(@as(u32, 360_000_000), tm.device.DeviceId.ra8e1.cpu0MaxHz());
+        try std.testing.expectEqual(@as(u32, 0), tm.device.DeviceId.ra8e1.cpu1MaxHz());
+        try std.testing.expectEqual(@as(u32, 100_000_000), tm.device.DeviceId.ra4t1.cpu0MaxHz());
+        try std.testing.expectEqual(@as(u32, 0), tm.device.DeviceId.ra4t1.cpu1MaxHz());
+
+        // RA8D2: 4-bank 512/512/512/128 KiB == 1664 KiB.
+        const d2_banks = tm.device.DeviceId.ra8d2.sramBanks();
+        try std.testing.expectEqual(@as(u8, 4), tm.device.DeviceId.ra8d2.sramBankCount());
+        try std.testing.expectEqual(@as(u32, 512 * 1024), d2_banks[0].size);
+        try std.testing.expectEqual(@as(u32, 512 * 1024), d2_banks[1].size);
+        try std.testing.expectEqual(@as(u32, 512 * 1024), d2_banks[2].size);
+        try std.testing.expectEqual(@as(u32, 128 * 1024), d2_banks[3].size);
+        try std.testing.expectEqual(tm.device.capacity.user_sram_bytes, tm.device.sram_banks.totalBytes(d2_banks));
+
+        // RA8P1: 2-bank 1024/640 KiB == 1664 KiB.
+        const p1_banks = tm.device.DeviceId.ra8p1.sramBanks();
+        try std.testing.expectEqual(@as(u8, 2), tm.device.DeviceId.ra8p1.sramBankCount());
+        try std.testing.expectEqual(@as(u32, 1024 * 1024), p1_banks[0].size);
+        try std.testing.expectEqual(@as(u32, 640 * 1024), p1_banks[1].size);
+        try std.testing.expectEqual(tm.device.capacity.user_sram_bytes, tm.device.sram_banks.totalBytes(p1_banks));
+
+        // RA8E1: 1-bank 512 KiB; RA4T1: 1-bank 40 KiB.
+        try std.testing.expectEqual(@as(u32, 512 * 1024), tm.device.sram_banks.totalBytes(tm.device.DeviceId.ra8e1.sramBanks()));
+        try std.testing.expectEqual(@as(u32, 40 * 1024), tm.device.sram_banks.totalBytes(tm.device.DeviceId.ra4t1.sramBanks()));
+        try std.testing.expect(tm.device.DeviceId.ra8e1.hasIdauNsAlias());
+        try std.testing.expect(!tm.device.DeviceId.ra4t1.hasIdauNsAlias());
+    }
+
+    test "M3: dual-core and DAP e-reader board profiles validate cleanly with disjoint CPU1/IPC/OSPI regions" {
+        for ([_]tm.board.Profile{ .ek_ra8d2, .ek_ra8d2_dualcore, .ra8p1, .ra8p1_dap_ereader }) |prof| {
+            const b = tm.board.BoardMemmap.fromProfile(prof);
+            try b.validate();
+        }
+
+        const dc = tm.board.ek_ra8d2_dualcore;
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x020C_0000, .size = 256 * 1024 }, dc.cpu1_mram.?);
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x2219_0000, .size = 64 * 1024 }, dc.cpu1_sram.?);
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x2218_0000, .size = 64 * 1024 }, dc.shared_ipc_sram.?);
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x9000_0000, .size = 64 * 1024 * 1024 }, dc.ospi_cs1.?);
+        try std.testing.expectEqual(tm.device.capacity.mram_bytes, dc.mram.size + dc.cpu1_mram.?.size);
+        try std.testing.expectEqual(
+            tm.device.capacity.user_sram_bytes,
+            dc.sram.size + dc.noinit.size + dc.ns_sram.size + dc.shared_ipc_sram.?.size + dc.cpu1_sram.?.size,
+        );
+
+        const er = tm.board.ra8p1_dap_ereader;
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x020F_0000, .size = 64 * 1024 }, er.cpu1_mram.?);
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x2219_0000, .size = 64 * 1024 }, er.cpu1_sram.?);
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x2218_0000, .size = 64 * 1024 }, er.shared_ipc_sram.?);
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x9000_0000, .size = 64 * 1024 * 1024 }, er.ospi_cs1.?);
+        try std.testing.expectEqual(tm.device.capacity.mram_bytes, er.mram.size + er.cpu1_mram.?.size);
+
+        // Mutating NS SRAM or CPU1 MRAM to collide must fail validation.
+        var bad = dc;
+        bad.ns_sram.size += 0x1000; // spills into shared_ipc_sram
+        try std.testing.expectError(tm.board.ValidationError.InvalidNsSramBacking, bad.validate());
+
+        bad = dc;
+        bad.ns_mram.size = 0x0008_0000; // spills past CPU0 mram into cpu1_mram
+        try std.testing.expectError(tm.board.ValidationError.InvalidNsMramBacking, bad.validate());
+    }
+
+    test "M4/M6: periph pins canonical AGT=2, ACMPHS=4, I3C=1 counts and non-overlapping MSTP tables" {
+        const d2 = tm.periph.forDevice(.ra8d2);
+        const p1 = tm.periph.forDevice(.ra8p1);
+        const e1 = tm.periph.forDevice(.ra8e1);
+        const t1 = tm.periph.forDevice(.ra4t1);
+
+        try std.testing.expectEqual(@as(u8, 2), d2.counts.agt);
+        try std.testing.expectEqual(@as(u8, 4), d2.counts.acmphs);
+        try std.testing.expectEqual(@as(u8, 1), d2.counts.i3c);
+        try std.testing.expectEqual(@as(u8, 0), d2.counts.npu);
+        try std.testing.expectEqual(@as(u8, 4), d2.counts.sram_banks);
+        try std.testing.expectEqual(@as(u32, 0x4020_3000), d2.mstp_base);
+
+        try std.testing.expectEqual(@as(u8, 2), p1.counts.agt);
+        try std.testing.expectEqual(@as(u8, 4), p1.counts.acmphs);
+        try std.testing.expectEqual(@as(u8, 1), p1.counts.i3c);
+        try std.testing.expectEqual(@as(u8, 1), p1.counts.npu);
+        try std.testing.expectEqual(@as(u8, 2), p1.counts.sram_banks);
+
+        try std.testing.expectEqual(@as(u8, 0), e1.counts.i3c);
+        try std.testing.expectEqual(@as(u8, 2), e1.counts.acmphs);
+        try std.testing.expectEqual(@as(u32, 0xFFB7_7FFC), e1.mstp_reset_a);
+
+        try std.testing.expectEqual(@as(u8, 2), t1.counts.agt);
+        try std.testing.expectEqual(@as(u8, 1), t1.counts.i3c);
+        try std.testing.expectEqual(@as(u32, 0x4008_4000), t1.mstp_base);
+        try std.testing.expectEqual(@as(u32, 0xFFBF_FF7E), t1.mstp_reset_a);
+
+        // Verify exact MSTP packed IDs and instance bounds.
+        try std.testing.expectEqual(@as(?u32, 0x4035_F000), tm.periph.ra8.i3c.instanceBase(0));
+        try std.testing.expectEqual(@as(?u32, null), tm.periph.ra8.i3c.instanceBase(1));
+        try std.testing.expectEqual(@as(u16, 0x0104), tm.periph.ra8.i3c.mstpFor(0).?.packedId());
+
+        try std.testing.expectEqual(@as(?u32, 0x4022_1100), tm.periph.ra8.agt.instanceBase(1));
+        try std.testing.expectEqual(@as(?u32, null), tm.periph.ra8.agt.instanceBase(2));
+        try std.testing.expectEqual(@as(u16, 0x0305), tm.periph.ra8.agt.mstpFor(0).?.packedId());
+        try std.testing.expectEqual(@as(u16, 0x0304), tm.periph.ra8.agt.mstpFor(1).?.packedId());
+
+        try std.testing.expectEqual(@as(?u32, 0x4023_6300), tm.periph.ra8.acmphs.instanceBase(3));
+        try std.testing.expectEqual(@as(?u32, null), tm.periph.ra8.acmphs.instanceBase(4));
+        try std.testing.expectEqual(@as(u16, 0x031C), tm.periph.ra8.acmphs.mstpFor(0).?.packedId());
+        try std.testing.expectEqual(@as(u16, 0x0319), tm.periph.ra8.acmphs.mstpFor(3).?.packedId());
+
+        // SRAM bank count agrees with device.sramBankCount for every MCU.
+        for ([_]tm.device.DeviceId{ .ra8d2, .ra8p1, .ra8e1, .ra4t1 }) |id| {
+            try std.testing.expectEqual(id.sramBankCount(), tm.periph.countsFor(id).sram_banks);
+        }
+    }
+
+    test "M4/M6: irq models ICU/NVIC geometry, IELSR addressing, and console events across all 4 MCUs" {
+        const irq8 = tm.irq.forDevice(.ra8d2);
+        try std.testing.expectEqual(@as(u32, 0x4000_C300), irq8.ielsr0_addr);
+        try std.testing.expectEqual(@as(?u32, 0x4000_C300), irq8.ielsrAddr(0));
+        try std.testing.expectEqual(@as(?u32, 0x4000_C47C), irq8.ielsrAddr(95));
+        try std.testing.expectEqual(@as(?u32, null), irq8.ielsrAddr(96));
+        try std.testing.expectEqual(@as(?u32, 0x4000_C280), irq8.delsrAddr(0));
+        try std.testing.expectEqual(@as(?u32, null), irq8.delsrAddr(8));
+        try std.testing.expect(irq8.has_dual_core_icu);
+        try std.testing.expect(irq8.isValidEvent(tm.irq.events.ra8.can0_rxf));
+        try std.testing.expect(!irq8.isValidEvent(0));
+        try std.testing.expect(!irq8.isValidEvent(0x400));
+
+        const irq4 = tm.irq.forDevice(.ra4t1);
+        try std.testing.expectEqual(@as(u32, 0x4000_6300), irq4.ielsr0_addr);
+        try std.testing.expectEqual(@as(?u32, 0x4000_6300), irq4.ielsrAddr(0));
+        try std.testing.expectEqual(@as(?u32, 0x4000_647C), irq4.ielsrAddr(95));
+        try std.testing.expectEqual(@as(?u32, null), irq4.ielsrAddr(96));
+        try std.testing.expectEqual(@as(u16, 98), irq4.nvic_irq_lines);
+        try std.testing.expect(!irq4.has_dual_core_icu);
+        try std.testing.expect(irq4.isValidEvent(tm.irq.events.ra4t1.sci9_txi));
+        try std.testing.expect(!irq4.isValidEvent(0x200)); // 9-bit IELS on RA4T1
+
+        const con_d2 = tm.irq.consoleSciEvents(.ra8d2);
+        try std.testing.expectEqual(@as(u8, 8), con_d2.channel);
+        try std.testing.expectEqual(@as(u16, 0x122), con_d2.rxi);
+        const con_e1 = tm.irq.consoleSciEvents(.ra8e1);
+        try std.testing.expectEqual(@as(u8, 9), con_e1.channel);
+        try std.testing.expectEqual(@as(u16, 0x163), con_e1.rxi);
+        const con_t1 = tm.irq.consoleSciEvents(.ra4t1);
+        try std.testing.expectEqual(@as(u8, 9), con_t1.channel);
+        try std.testing.expectEqual(@as(u16, 0x1B6), con_t1.rxi);
+    }
+
     test "seam_symbols validators reject invalid identifiers and non-canonical names" {
         const bad_ids = [_][]const u8{
             "",
@@ -516,6 +788,21 @@ const unit_tests = struct {
         try std.testing.expect(!tm.seam_symbols.isCanonical("valid_C_ident_42"));
         try std.testing.expect(!tm.seam_symbols.isCanonical("reset_handler"));
         try std.testing.expect(!tm.seam_symbols.isCanonical("Reset_Handler_extra"));
+
+        // Verify newly added CPU1, data/bss, single-core, and IPC seam symbols are canonical.
+        for ([_][]const u8{
+            tm.seam_symbols.cpu1_reset_handler,
+            tm.seam_symbols.cpu1_mram_start,
+            tm.seam_symbols.cpu1_stack_top,
+            tm.seam_symbols.sdata,
+            tm.seam_symbols.ebss,
+            tm.seam_symbols.single_core_estack,
+            tm.seam_symbols.single_core_sbss,
+            tm.seam_symbols.ipc_mailbox_base,
+            tm.seam_symbols.ipc_mailbox_size,
+        }) |sym| {
+            try std.testing.expect(tm.seam_symbols.isCanonical(sym));
+        }
     }
 
     test "PRNG property sweep preserves Region.overlaps symmetry across full u32 space" {
@@ -570,7 +857,7 @@ const unit_tests = struct {
         try std.testing.expectEqual(@as(?tm.device.DeviceId, null), tm.device.DeviceId.parseName("fpb-ra4t1"));
     }
 
-    test "SingleCoreBoardMemmap pins FPB-RA8E1 and FPB-RA4T1 memory geometry" {
+    test "SingleCoreBoardMemmap pins FPB-RA8E1 and FPB-RA4T1 memory geometry and factory/opt windows" {
         const e1 = tm.board.fpb_ra8e1;
         try e1.validate();
         try std.testing.expectEqual(@as(u32, 0x0200_0000), e1.code_flash.base);
@@ -586,6 +873,9 @@ const unit_tests = struct {
         try std.testing.expectEqual(tm.board.Region{ .base = 0x0000_0000, .size = 16 * 1024 }, e1_itcm);
         try std.testing.expectEqual(tm.board.Region{ .base = 0x2000_0000, .size = 16 * 1024 }, e1_dtcm);
         try std.testing.expectEqual(tm.board.Region{ .base = 0x2600_0000, .size = 1024 }, e1_stby);
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x0300_80F0, .size = 0xC4 }, e1.factory.?);
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x0300_A100, .size = 0x200 }, e1.code_opt.?);
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x2703_0050, .size = 0x828 }, e1.data_opt.?);
 
         const t1 = tm.board.fpb_ra4t1;
         try t1.validate();
@@ -598,6 +888,9 @@ const unit_tests = struct {
         try std.testing.expectEqual(@as(?tm.board.Region, null), t1.itcm);
         try std.testing.expectEqual(@as(?tm.board.Region, null), t1.dtcm);
         try std.testing.expectEqual(@as(?tm.board.Region, null), t1.standby_sram);
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x0100_80F0, .size = 0xC4 }, t1.factory.?);
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x0100_A100, .size = 0x200 }, t1.code_opt.?);
+        try std.testing.expectEqual(@as(?tm.board.Region, null), t1.data_opt);
     }
 
     test "SingleCoreBoardMemmap.validate rejects malformed mutations" {
@@ -613,6 +906,10 @@ const unit_tests = struct {
         unaligned.sram.base += 4;
         try std.testing.expectError(error.UnalignedRegion, unaligned.validate());
 
+        var unaligned_factory = tm.board.fpb_ra8e1;
+        unaligned_factory.factory = .{ .base = 0x0300_80F2, .size = 0xC4 };
+        try std.testing.expectError(error.UnalignedRegion, unaligned_factory.validate());
+
         var ns_bit = tm.board.fpb_ra8e1;
         ns_bit.sram.base |= tm.bus.idau_ns_alias_offset;
         try std.testing.expectError(error.InvalidSecureAliasBit, ns_bit.validate());
@@ -620,5 +917,9 @@ const unit_tests = struct {
         var overlap = tm.board.fpb_ra8e1;
         overlap.dtcm = .{ .base = overlap.sram.base, .size = 0x1000 };
         try std.testing.expectError(error.OverlappingPhysicalRegions, overlap.validate());
+
+        var opt_overlap = tm.board.fpb_ra4t1;
+        opt_overlap.code_opt = .{ .base = opt_overlap.factory.?.base, .size = 0x40 };
+        try std.testing.expectError(error.OverlappingPhysicalRegions, opt_overlap.validate());
     }
 };

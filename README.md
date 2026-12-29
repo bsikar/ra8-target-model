@@ -24,7 +24,7 @@ const tm = b.dependency("ra8_target_model", .{}).module("ra8_target_model");
 exe.root_module.addImport("ra8_target_model", tm);
 ```
 
-Minimal `device`, `board`, and `sysc` lookup example:
+Minimal `device`, `board`, `bus`, `sysc`, `periph`, and `irq` lookup example:
 
 ```zig
 const std = @import("std");
@@ -33,24 +33,30 @@ const tm = @import("ra8_target_model");
 pub fn main() !void {
     const dev = tm.device.DeviceId.parseName("ra8d2") orelse return error.UnknownDevice;
     std.debug.assert(dev.coreCount() == 2 and dev.hasM85() and dev.hasM33() and !dev.hasNpu());
+    std.debug.assert(dev.cpu0MaxHz() == 1_000_000_000 and dev.cpu1MaxHz() == 250_000_000);
+    std.debug.assert(dev.sramBankCount() == 4 and tm.device.DeviceId.ra8p1.sramBankCount() == 2);
 
-    const dual = tm.board.BoardMemmap.fromDeviceId(dev) orelse return error.UnsupportedBoard;
+    const dual = tm.board.BoardMemmap.fromProfile(.ek_ra8d2_dualcore);
     try dual.validate();
     const t1 = tm.board.SingleCoreBoardMemmap.fromDeviceId(.ra4t1) orelse return error.UnsupportedBoard;
     try t1.validate();
 
-    std.debug.assert(tm.sysc.prcrFor(.ra8d2) == 0x4001_E3FA);
-    std.debug.assert(tm.sysc.prcrFor(.ra4t1) == 0x4001_E3FE);
+    std.debug.assert(tm.bus.forDevice(.ra4t1).pscu_base == 0x400E_0000);
+    std.debug.assert(tm.sysc.forDevice(.ra8e1).prcr_ns.? == 0x5001_E3FE);
+    std.debug.assert(tm.periph.countsFor(.ra8d2).agt == 2);
+    std.debug.assert(tm.irq.forDevice(.ra4t1).ielsr0_addr == 0x4000_6300);
 }
 ```
 
 ## Modules
 
-- `board`: Dual-core (`ek_ra8d2`, `ra8p1` via `BoardMemmap`) and single-core (`fpb_ra8e1`, `fpb_ra4t1` via `SingleCoreBoardMemmap`) memory maps, `Region` bounds/overlap helpers, and comptime `validate()`
-- `bus`: SoC peripheral, IDAU Non-Secure alias, CPSCU/PSCU/SAMON, and Armv8-M PPB/SCS base constants
-- `device`: `DeviceId` (`ra8d2`, `ra8p1`, `ra8e1`, `ra4t1`) raw/name decoding, architecture helpers (`coreCount`, `hasM85`, `hasM33`, `hasNpu`), and dual-core RA8 memory window bases (`mem`) and silicon capacities (`capacity`)
-- `seam_symbols`: Canonical ELF, linker, DFU, widget debug, and RTOS / module seam symbol names (`all` catalog and identifier validators)
-- `sysc`: Derived `R_SYSTEM` base (`0x4001_E000`), Non-Secure alias base, RA8 and `ra4t1` register offsets/addresses, and device-aware `prcrOffsetFor` / `prcrFor`
+- `board`: Dual-core (`ek_ra8d2`, `ek_ra8d2_dualcore`, `ra8p1`, `ra8p1_dap_ereader` via `BoardMemmap` / `Profile`) and single-core (`fpb_ra8e1`, `fpb_ra4t1` via `SingleCoreBoardMemmap` including `factory`/`code_opt`/`data_opt` ROM windows) memory maps, `Region` bounds/overlap helpers, and comptime `validate()`
+- `bus`: Top-level RA8 peripheral/IDAU/CPSCU/PSCU/SAMON/PPB bases plus device-parameterized `forDevice(id)` (covering RA4T1's flat bus, `PSCU 0x400E_0000`, `MSTP 0x4008_4000`, and `ICU.IELSR0 0x4000_6300`)
+- `device`: `DeviceId` (`ra8d2`, `ra8p1`, `ra8e1`, `ra4t1`) raw/name decoding, architecture helpers (`coreCount`, `hasM85`, `hasM33`, `hasNpu`, `hasIdauNsAlias`), core clock ceilings (`cpu0MaxHz`/`cpu1MaxHz`), per-MCU `sram_banks`, dual-core RA8 memory window bases (`mem`), and silicon capacities (`capacity`)
+- `irq`: Per-device ICU/NVIC geometry (`forDevice(id)`), `IELSR` bitfield masks, console SCI event triples (`consoleSciEvents`), and verified ELC/ICU event tables (`events`)
+- `periph`: Canonical per-device peripheral instance counts (`countsFor`: `AGT=2`, `ACMPHS=4`, `I3C=1`), non-overlapping register-window families, and `MSTP` bit/reset tables (`forDevice`)
+- `seam_symbols`: Canonical ELF, primary/CPU1/single-core linker, IPC mailbox, DFU, widget debug, and RTOS / module seam symbol names (`all` catalog and identifier validators)
+- `sysc`: Derived `R_SYSTEM` base (`0x4001_E000`), RA8 and `ra4t1` register offsets/addresses, device-aware `forDevice(id)`, `prcrOffsetFor` / `prcrFor`, and `prcrNsFor` (`PRCR_NS` `+0x3FE` = `0x5001_E3FE` on RA8/RA8E1)
 
 ## Testing
 
