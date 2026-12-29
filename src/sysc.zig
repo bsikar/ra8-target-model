@@ -4,20 +4,37 @@
 //! Derived R_SYSTEM (SYSC / clock / reset / write-protection) register
 //! addresses for the RA8 family (`RA8D2`, `RA8P1`, `RA8E1`) and `RA4T1`
 //! (`R01UH0999EJ0140` Ch. 8, Ch. 10, Ch. 11).
+//!
+//! Top-level constants preserve the canonical RA8D2/RA8 Secure map for
+//! backward compatibility. Call `forDevice(id)` for device-accurate register
+//! addresses and Non-Secure aliases across all four MCUs:
+//! - `RA8D2` / `RA8P1` / `RA8E1`: `PRCR_S` at `0x4001_E3FA` (`+0x3FA`),
+//!   `PRCR_NS` at `0x5001_E3FE` (`ns_base + 0x3FE`).
+//! - `RA4T1`: no `0x5000_0000` NS alias (`ns_base == null`), `PRCR` at
+//!   `0x4001_E3FE`, `PRCRN` at `0x4001_E3FA`, and shifted `PLLCCR` (`+0x028`),
+//!   `RSTSR0` (`+0x410`), `SOSCCR` (`+0x480`), `LOCOCR` (`+0x490`).
 
 const bus = @import("bus.zig");
 const device = @import("device.zig");
 
 /// R_SYSTEM Secure base address (shared across RA8 and RA4T1).
 pub const base: u32 = 0x4001_E000;
-/// R_SYSTEM Non-Secure IDAU alias base address.
+/// R_SYSTEM Non-Secure IDAU alias base address (RA8 family only; absent on RA4T1).
 pub const ns_base: u32 = base + bus.idau_ns_alias_offset;
 /// R_SYSTEM register aperture size (4 KiB).
 pub const window_size: u32 = 0x1000;
 
-/// RA8-family (`RA8D2`, `RA8P1`, `RA8E1`) register offsets within R_SYSTEM.
-/// For `RA4T1`, use `ra4t1.offset` or `prcrOffsetFor` (`PRCR` is at `0x3FE`
-/// on RA4T1 while `0x3FA` is `PRCRN`).
+/// Offset of `PRCR_NS` within the RA8 Non-Secure `R_SYSTEM` alias (`0x5001_E3FE`).
+/// Note: unlike Secure `PRCR` (`+0x3FA`), `PRCR_NS` sits at `+0x3FE` on RA8
+/// (including `RA8E1`, `R01UH1129EJ0110` Ch. 12).
+pub const prcr_ns_offset: u16 = 0x3FE;
+/// Derived Non-Secure `PRCR_NS` address on RA8 parts (`0x5001_E3FE`).
+pub const prcr_ns: u32 = ns_base + prcr_ns_offset;
+
+/// RA8-family (`RA8D2`, `RA8P1`, `RA8E1`) Secure register offsets within R_SYSTEM.
+/// For `RA4T1`, use `ra4t1.offset` or `forDevice(.ra4t1)` (`PRCR` is at `0x3FE`
+/// on RA4T1 while `0x3FA` is `PRCRN`, and `PLLCCR`/`LOCOCR`/`RSTSR0`/`SOSCCR`
+/// sit at different offsets).
 pub const offset = struct {
     pub const vscr: u16 = 0x014;
     pub const sckdivcr: u16 = 0x020;
@@ -54,6 +71,7 @@ pub const sosccr: u32 = base + offset.sosccr;
 
 /// RA4T1 (`R01UH0999EJ0140`) R_SYSTEM register offsets and derived Secure
 /// addresses. `PRCR` sits at `0x3FE` (`0x4001_E3FE`) while `0x3FA` is `PRCRN`.
+/// RA4T1 has no `0x5000_0000` Non-Secure alias window.
 pub const ra4t1 = struct {
     pub const offset = struct {
         pub const sckdivcr: u16 = 0x020;
@@ -80,6 +98,86 @@ pub const ra4t1 = struct {
     pub const lococr: u32 = base + ra4t1.offset.lococr;
 };
 
+/// Device-parameterized `R_SYSTEM` register address map.
+pub const DeviceSysc = struct {
+    base: u32,
+    /// Non-Secure `R_SYSTEM` alias base (`0x5001_E000` on RA8; `null` on RA4T1).
+    ns_base: ?u32,
+    window_size: u32,
+
+    sckdivcr: u32,
+    pllccr: u32,
+    pllcr: u32,
+    oscsf: u32,
+    rstsr1: u32,
+    /// Secure write-protection register (`0x4001_E3FA` on RA8; `0x4001_E3FE` on RA4T1).
+    prcr: u32,
+    /// Non-Secure `PRCR_NS` register address (`0x5001_E3FE` on RA8 including RA8E1;
+    /// `null` on RA4T1 which has no `0x5000_0000` alias — see `prcrn`).
+    prcr_ns: ?u32,
+    /// RA4T1 flat-space Non-Secure `PRCRN` register (`0x4001_E3FA` on RA4T1; `null` on RA8).
+    prcrn: ?u32,
+    lococr: u32,
+    rstsr0: u32,
+    sosccr: u32,
+
+    // RA8-specific optional registers (`null` when absent on the device).
+    vscr: ?u32 = null,
+    pllccr2: ?u32 = null,
+    scickdivcr: ?u32 = null,
+    octackcr: ?u32 = null,
+    moscwtcr: ?u32 = null,
+    syrstmsk0: ?u32 = null,
+};
+
+const ra8_device_sysc = DeviceSysc{
+    .base = base,
+    .ns_base = ns_base,
+    .window_size = window_size,
+    .sckdivcr = sckdivcr,
+    .pllccr = pllccr,
+    .pllcr = pllcr,
+    .oscsf = oscsf,
+    .rstsr1 = rstsr1,
+    .prcr = prcr,
+    .prcr_ns = prcr_ns,
+    .prcrn = null,
+    .lococr = lococr,
+    .rstsr0 = rstsr0,
+    .sosccr = sosccr,
+    .vscr = vscr,
+    .pllccr2 = pllccr2,
+    .scickdivcr = scickdivcr,
+    .octackcr = octackcr,
+    .moscwtcr = moscwtcr,
+    .syrstmsk0 = syrstmsk0,
+};
+
+const ra4t1_device_sysc = DeviceSysc{
+    .base = base,
+    .ns_base = null,
+    .window_size = 0x500,
+    .sckdivcr = ra4t1.sckdivcr,
+    .pllccr = ra4t1.pllccr,
+    .pllcr = ra4t1.pllcr,
+    .oscsf = ra4t1.oscsf,
+    .rstsr1 = ra4t1.rstsr1,
+    .prcr = ra4t1.prcr,
+    .prcr_ns = null,
+    .prcrn = ra4t1.prcrn,
+    .lococr = ra4t1.lococr,
+    .rstsr0 = ra4t1.rstsr0,
+    .sosccr = ra4t1.sosccr,
+};
+
+/// Return the device-accurate `R_SYSTEM` register map for `id`.
+pub fn forDevice(id: device.DeviceId) DeviceSysc {
+    return switch (id) {
+        .ra8d2, .ra8p1, .ra8e1 => ra8_device_sysc,
+        .ra4t1 => ra4t1_device_sysc,
+    };
+}
+
 /// Return the Secure `PRCR` register offset within `R_SYSTEM` for `id`.
 /// RA8 parts use `0x3FA`; `RA4T1` uses `0x3FE` (`0x3FA` is `PRCRN` on RA4T1).
 pub fn prcrOffsetFor(id: device.DeviceId) u16 {
@@ -92,4 +190,11 @@ pub fn prcrOffsetFor(id: device.DeviceId) u16 {
 /// Return the Secure `PRCR` register address for `id`.
 pub fn prcrFor(id: device.DeviceId) u32 {
     return base + prcrOffsetFor(id);
+}
+
+/// Return the Non-Secure `PRCR_NS` register address for `id` (`0x5001_E3FE` on
+/// RA8 parts including `RA8E1`), or `null` on `RA4T1` (which has no `0x5000_0000`
+/// Non-Secure alias; use `ra4t1.prcrn` at `0x4001_E3FA`).
+pub fn prcrNsFor(id: device.DeviceId) ?u32 {
+    return forDevice(id).prcr_ns;
 }
