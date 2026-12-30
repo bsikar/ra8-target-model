@@ -4,7 +4,7 @@
 ![Zig 0.17.0](https://img.shields.io/badge/Zig-0.17.0-f7a41d)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Zero-dependency Zig Renesas RA target model (`RA8D2`, `RA8P1`, `RA8E1`, `RA4T1`), shared by [bsikar/ra8-firmware](https://github.com/bsikar/ra8-firmware), [bsikar/ra8-emulator](https://github.com/bsikar/ra8-emulator), [bsikar/ra8-dap-ereader](https://github.com/bsikar/ra8-dap-ereader), and [bsikar/ra8-espresso](https://github.com/bsikar/ra8-espresso).
+Zero-dependency Zig Renesas RA target model (`RA8D2`, `RA8P1`, `RA8E1`, `RA4T1`), shared by [bsikar/ra8-firmware](https://github.com/bsikar/ra8-firmware), [bsikar/ra8-emulator](https://github.com/bsikar/ra8-emulator), [bsikar/ra8-dap-ereader](https://github.com/bsikar/ra8-dap-ereader), and [bsikar/espresso-controller](https://github.com/bsikar/espresso-controller).
 
 ## Usage
 
