@@ -1,7 +1,7 @@
 //! SPDX-License-Identifier: MIT
 //! Copyright (c) 2026 Brighton Sikarskie
 //!
-//! Pure-Zig target model for the RA8D2 / RA8P1 / RA8E1 / RA4T1 firmware and
+//! Zig target model for the RA8D2 / RA8P1 / RA8E1 / RA4T1 firmware and
 //! host tooling. Publishes board memory maps, SoC memory geometry, bus /
 //! security-attribution / PPB bases, derived SYSC register addresses,
 //! peripheral counts & MSTP tables, ICU/NVIC IRQ geometry & event numbers, and
