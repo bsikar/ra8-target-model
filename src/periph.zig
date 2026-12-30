@@ -1,18 +1,20 @@
 //! SPDX-License-Identifier: MIT
 //! Copyright (c) 2026 Brighton Sikarskie
 //!
-//! Canonical peripheral instance counts, register-window geometry, and
-//! module-stop (MSTP) register/bit encodings across `RA8D2`, `RA8P1`, `RA8E1`,
-//! and `RA4T1`.
+//! Canonical peripheral instance counts, sparse SCI channel inventories,
+//! register-window geometry, and module-stop (MSTP) register/bit encodings
+//! across `RA8D2`, `RA8P1`, `RA8E1`, and `RA4T1`.
 //!
-//! Key silicon counts pinned against Renesas Hardware User's Manuals (and
-//! guarded against drift across firmware/emulator):
+//! Key silicon counts pinned against Renesas Hardware User's Manuals:
 //! - `AGT`: 2 channels (`AGT0..1`, `MSTPD5..4` on RA8; `MSTPD3..2` on RA4T1).
 //! - `ACMPHS`: 4 channels on RA8D2/RA8P1 (`ACMPHS0..3`, `MSTPD28..25`), 2 on RA8E1, 0 on RA4T1.
 //! - `I3C`: 1 controller (`I3C0` at `0x4035_F000`, `MSTPB4`) on RA8D2/RA8P1/RA4T1, 0 on RA8E1.
+//! - `SCI`: 10 dense channels (`0..9`) on RA8D2/RA8P1, 6 sparse channels
+//!   (`0..4, 9`) on RA8E1, and 2 sparse channels (`0, 9`) on RA4T1.
 
 const bus = @import("bus.zig");
 const device = @import("device.zig");
+const sysc = @import("sysc.zig");
 
 /// Module-Stop Control Register selector (`MSTPCRA`..`MSTPCRE`).
 pub const MstpReg = enum(u8) {
@@ -56,11 +58,18 @@ pub const Family = struct {
     stride: u32,
     count: u8,
     mstp: []const MstpBit,
+    /// True when multiple instances in this family share a single hardware MSTP
+    /// clock-gate bit (e.g. `MSTPE27` gates `GPT4..9` together on `RA8D2`/`RA8P1`).
+    /// Drivers must reference-count shared gates before re-setting the stop bit.
+    shared_mstp: bool = false,
 
-    /// Base address of instance `index`, or `null` if out of range.
+    /// Base address of instance `index`, or `null` if out of range or on `u32`
+    /// overflow.
     pub fn instanceBase(self: Family, index: u8) ?u32 {
         if (index >= self.count) return null;
-        return self.base + @as(u32, index) * self.stride;
+        const addr: u64 = @as(u64, self.base) + @as(u64, index) * @as(u64, self.stride);
+        if (addr > 0xFFFF_FFFF) return null;
+        return @intCast(addr);
     }
 
     /// Total byte span occupied by all `count` instances (`count * stride`).
@@ -78,9 +87,29 @@ pub const Family = struct {
         if (index >= self.mstp.len) return null;
         return self.mstp[index];
     }
+
+    /// True if `index` shares its hardware MSTP bit with at least one other
+    /// instance in this family (e.g. `GPT4..9` on `RA8D2`/`RA8P1` share
+    /// `MSTPE27`, so stopping one channel halts the entire group).
+    pub fn isSharedMstp(self: Family, index: u8) bool {
+        if (index >= self.mstp.len) return false;
+        const target = self.mstp[index];
+        for (self.mstp, 0..) |entry, i| {
+            if (i != index and entry.reg == target.reg and entry.bit == target.bit) {
+                return true;
+            }
+        }
+        return false;
+    }
 };
 
 /// Canonical per-device integrated peripheral instance counts.
+///
+/// Note: for sparse-channel peripherals such as `SCI` on `RA8E1` (6 channels:
+/// `0..4, 9`) and `RA4T1` (2 channels: `0, 9`), `Counts.sci` reports the total
+/// implemented channel count, NOT a dense `0..count-1` upper bound. Use
+/// `sciChannelsFor(id)` / `sciChannelMaskFor(id)` / `hasSciChannel(id, ch)` to
+/// validate channel numbers.
 pub const Counts = struct {
     agt: u8,
     acmphs: u8,
@@ -104,17 +133,26 @@ pub const Counts = struct {
     sram_banks: u8,
 };
 
-/// Canonical dual-core RA8 (`RA8D2` / `RA8P1`) peripheral families and MSTP
-/// bit assignments (RA8D2 HUM `R01UH1065EJ0130` Ch. 4 & Ch. 11.2.6..11.2.10).
+/// Canonical `RA8D2` (4-bank SRAM) dual-core peripheral families and MSTP bit
+/// assignments (`RA8D2` HUM `R01UH1065EJ0130` Ch. 4 & §11.2.6..11.2.10).
+/// For `RA8P1`-specific 2-bank `MSTPCRA`, `mstp_sram`, and Ethos-U55 `npu`
+/// definitions, see `ra8p1` or `forDevice(.ra8p1)`.
 pub const ra8 = struct {
-    pub const mstp_reset_a: u32 = 0xFFFF_FFF0; // SRAM0..3 active out of reset
+    /// `MSTPCRA` silicon reset value (`R01UH1065EJ0130` §11.2.6 p. 443):
+    /// `MSTPA0..3` (SRAM0..3) and `MSTPA22..23` (DMAC0/DTC0, DMAC1/DTC1) are `0`
+    /// (active out of reset); all other bits reset to `1`.
+    pub const mstp_reset_a: u32 = 0xFF3F_FFF0;
     pub const mstp_reset_rest: u32 = 0xFFFF_FFFF;
 
+    /// `RA8D2` 4-bank SRAM module-stop bits (`MSTPA0..3`).
     pub const mstp_sram = [_]MstpBit{
         bit(.a, 0), bit(.a, 1), bit(.a, 2), bit(.a, 3),
     };
     pub const mstp_dmac0_dtc0 = bit(.a, 22);
     pub const mstp_dmac1_dtc1 = bit(.a, 23);
+
+    pub const sci_channels = [_]u8{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+    pub const sci_channel_mask: u16 = 0x03FF;
 
     pub const sci = Family{
         .name = "SCI",
@@ -182,11 +220,16 @@ pub const ra8 = struct {
         .count = 2,
         .mstp = &.{ bit(.e, 9), bit(.e, 8) },
     };
+    /// GPT0..13 (`R01UH1065EJ0130` §11.2.10 p. 450).
+    /// Note: `GPT4..9` share a single hardware clock-gate bit (`MSTPE27`).
+    /// Setting `MSTPE27` to stop any single channel in `4..9` halts all six
+    /// channels; check `gpt.isSharedMstp(ch)` before gating off.
     pub const gpt = Family{
         .name = "GPT",
         .base = 0x4032_2000,
         .stride = 0x100,
         .count = 14,
+        .shared_mstp = true,
         .mstp = &.{
             bit(.e, 31), bit(.e, 30), bit(.e, 29), bit(.e, 28), bit(.e, 27),
             bit(.e, 27), bit(.e, 27), bit(.e, 27), bit(.e, 27), bit(.e, 27),
@@ -312,6 +355,9 @@ pub const ra8 = struct {
         .count = 1,
         .mstp = &.{bit(.c, 10)},
     };
+    /// Combined `MIPI_CSI` (`0x4034_7000`) + `VIN0` (`0x4034_7400`) capture
+    /// subsystem 4 KiB aperture (`R01UH1065EJ0130` Table A3.1 p. 4274), gated
+    /// by `MSTPC17`.
     pub const mipi_csi = Family{
         .name = "MIPI_CSI",
         .base = 0x4034_7000,
@@ -327,10 +373,10 @@ pub const ra8 = struct {
         .mstp = &.{bit(.c, 31)},
     };
 
-    /// Ethos-U55 NPU MMIO base (present on `RA8P1` only; absent on `RA8D2`).
-    pub const npu_base: u32 = 0x4014_0000;
+    /// Ethos-U55 NPU MMIO base (present on `RA8P1` only; see `ra8p1.npu`).
+    pub const npu_base: u32 = ra8p1.npu.base;
 
-    /// Complete non-overlapping catalog of MSTP-gated RA8D2/RA8P1 peripheral families.
+    /// Complete non-overlapping catalog of MSTP-gated RA8D2 peripheral families.
     pub const families = [_]Family{
         sci,
         spi,
@@ -364,11 +410,97 @@ pub const ra8 = struct {
     };
 };
 
-/// RA8E1 (`R01UH1129EJ0110`) MSTP reset defaults and GPT MSTP divergence
-/// (GPT5 maps to `MSTPE26` independently of GPT4 on RA8E1).
+/// `RA8P1` (`R01UH1064EJ0130`) 2-bank SRAM MSTP defaults and Ethos-U55 NPU
+/// family (all shared peripheral bases match `ra8`).
+pub const ra8p1 = struct {
+    /// `MSTPCRA` silicon reset value for 2-bank `RA8P1`: `MSTPA0..1`
+    /// (`SRAM0` 1024 KiB, `SRAM1` 640 KiB) and `MSTPA22..23` (`DMAC0/DTC0`,
+    /// `DMAC1/DTC1`) are `0` (active out of reset); `MSTPA2..3` remain `1`.
+    pub const mstp_reset_a: u32 = 0xFF3F_FFFC;
+    pub const mstp_reset_rest: u32 = 0xFFFF_FFFF;
+
+    /// `RA8P1` 2-bank SRAM module-stop bits (`MSTPA0..1`).
+    pub const mstp_sram = [_]MstpBit{
+        bit(.a, 0), bit(.a, 1),
+    };
+    /// Ethos-U55 NPU module-stop bit (`MSTPCRA` bit 16).
+    pub const mstp_npu = bit(.a, 16);
+
+    /// Ethos-U55 NPU MMIO window (`0x4014_0000`, 4 KiB, `MSTPA16`).
+    pub const npu = Family{
+        .name = "NPU",
+        .base = 0x4014_0000,
+        .stride = 0x1000,
+        .count = 1,
+        .mstp = &.{mstp_npu},
+    };
+
+    /// Complete non-overlapping catalog of MSTP-gated RA8P1 peripheral families
+    /// (all shared `ra8` families plus Ethos-U55 `npu`).
+    pub const families = ra8.families ++ [_]Family{npu};
+};
+
+/// `RA8E1` (`R01UH1129EJ0110`) MSTP reset defaults, sparse SCI channel
+/// inventory (`SCI0..4, SCI9`), and peripheral families (`GPT5` maps to
+/// `MSTPE26` independently of `GPT4`, and `ADC`/`DAC` bases differ from
+/// dual-core `RA8D2`/`RA8P1`).
 pub const ra8e1 = struct {
     pub const mstp_reset_a: u32 = 0xFFB7_7FFC;
     pub const mstp_reset_rest: u32 = 0xFFFF_FFFF;
+
+    /// `RA8E1` single user SRAM bank (`SRAM1` 512 KiB at `0x2206_0000`).
+    pub const mstp_sram = [_]MstpBit{
+        bit(.a, 1),
+    };
+
+    /// Sparse implemented SCI channels on `RA8E1` (`SCI0..4` and `SCI9`).
+    pub const sci_channels = [_]u8{ 0, 1, 2, 3, 4, 9 };
+    pub const sci_channel_mask: u16 = 0x021F;
+
+    pub const sci0_4 = Family{
+        .name = "SCI0_4",
+        .base = 0x4035_8000,
+        .stride = 0x100,
+        .count = 5,
+        .mstp = &.{
+            bit(.b, 31), bit(.b, 30), bit(.b, 29), bit(.b, 28), bit(.b, 27),
+        },
+    };
+    pub const sci9 = Family{
+        .name = "SCI9",
+        .base = 0x4035_8900,
+        .stride = 0x100,
+        .count = 1,
+        .mstp = &.{bit(.b, 22)},
+    };
+    pub const spi = Family{
+        .name = "SPI_B",
+        .base = 0x4035_C000,
+        .stride = 0x100,
+        .count = 2,
+        .mstp = &.{ bit(.b, 19), bit(.b, 18) },
+    };
+    pub const riic = Family{
+        .name = "RIIC",
+        .base = 0x4025_E000,
+        .stride = 0x100,
+        .count = 2,
+        .mstp = &.{ bit(.b, 9), bit(.b, 8) },
+    };
+    pub const agt = Family{
+        .name = "AGT",
+        .base = 0x4022_1000,
+        .stride = 0x100,
+        .count = 2,
+        .mstp = &.{ bit(.d, 5), bit(.d, 4) },
+    };
+    pub const ulpt = Family{
+        .name = "ULPT",
+        .base = 0x4022_0000,
+        .stride = 0x100,
+        .count = 2,
+        .mstp = &.{ bit(.e, 9), bit(.e, 8) },
+    };
     pub const gpt = Family{
         .name = "GPT",
         .base = 0x4032_2000,
@@ -378,14 +510,82 @@ pub const ra8e1 = struct {
             bit(.e, 31), bit(.e, 30), bit(.e, 29), bit(.e, 28), bit(.e, 27), bit(.e, 26),
         },
     };
+    pub const poeg = Family{
+        .name = "POEG",
+        .base = 0x4021_2000,
+        .stride = 0x100,
+        .count = 4,
+        .mstp = &.{ bit(.d, 14), bit(.d, 13), bit(.d, 12), bit(.d, 11) },
+    };
+    pub const acmphs = Family{
+        .name = "ACMPHS",
+        .base = 0x4023_6000,
+        .stride = 0x100,
+        .count = 2,
+        .mstp = &.{ bit(.d, 28), bit(.d, 27) },
+    };
+    pub const adc = Family{
+        .name = "ADC12",
+        .base = 0x4033_2000,
+        .stride = 0x200,
+        .count = 2,
+        .mstp = &.{ bit(.d, 16), bit(.d, 15) },
+    };
+    pub const dac = Family{
+        .name = "DAC12",
+        .base = 0x4033_3000,
+        .stride = 0x100,
+        .count = 1,
+        .mstp = &.{bit(.d, 20)},
+    };
+    pub const tsn = Family{
+        .name = "TSN",
+        .base = 0x4023_5000,
+        .stride = 0x100,
+        .count = 1,
+        .mstp = &.{bit(.d, 22)},
+    };
+    pub const canfd = Family{
+        .name = "CANFD",
+        .base = 0x4038_0000,
+        .stride = 0x2000,
+        .count = 2,
+        .mstp = &.{ bit(.c, 27), bit(.c, 26) },
+    };
+
+    pub const families = [_]Family{
+        sci0_4,
+        sci9,
+        spi,
+        riic,
+        agt,
+        ulpt,
+        gpt,
+        poeg,
+        acmphs,
+        adc,
+        dac,
+        tsn,
+        canfd,
+    };
 };
 
-/// RA4T1 (`R01UH0999EJ0140` Ch. 10) peripheral bases and MSTP bit assignments.
+/// `RA4T1` (`R01UH0999EJ0140` Ch. 10) peripheral bases, sparse SCI channel
+/// inventory (`SCI0, SCI9`), and MSTP bit assignments.
 /// Note: RA4T1 MSTP sits at `0x4008_4000` and `AGT0/1` sit on `MSTPD3/D2`
 /// (distinct from RA8 `MSTPD5/D4`).
 pub const ra4t1 = struct {
     pub const mstp_reset_a: u32 = 0xFFBF_FF7E; // SRAM0 + DMAC/DTC active
     pub const mstp_reset_rest: u32 = 0xFFFF_FFFF;
+
+    /// `RA4T1` single user SRAM bank (`SRAM0` 40 KiB at `0x2000_0000`).
+    pub const mstp_sram = [_]MstpBit{
+        bit(.a, 0),
+    };
+
+    /// Sparse implemented SCI channels on `RA4T1` (`SCI0` and `SCI9`).
+    pub const sci_channels = [_]u8{ 0, 9 };
+    pub const sci_channel_mask: u16 = 0x0201;
 
     pub const sci0 = Family{
         .name = "SCI0",
@@ -424,12 +624,19 @@ pub const ra4t1 = struct {
     pub const families = [_]Family{ sci0, sci9, agt, gpt };
 };
 
-/// Device-parameterized peripheral inventory and MSTP defaults.
+/// Device-parameterized peripheral inventory, sparse SCI channel list, and
+/// MSTP defaults.
 pub const DevicePeriph = struct {
     counts: Counts,
     mstp_base: u32,
     mstp_reset_a: u32,
     mstp_reset_rest: u32,
+    /// Ordered list of physical SRAM bank MSTP control bits (`len == counts.sram_banks`).
+    mstp_sram: []const MstpBit,
+    /// Ordered list of implemented SCI channel IDs (sparse on `RA8E1`/`RA4T1`).
+    sci_channels: []const u8,
+    /// Bitmask of implemented SCI channels (`bit N == 1` iff `SCIN` exists).
+    sci_channel_mask: u16,
 };
 
 const ra8d2_counts = Counts{
@@ -534,37 +741,101 @@ pub fn countsFor(id: device.DeviceId) Counts {
     };
 }
 
-/// Return device-accurate peripheral inventory and MSTP controller defaults.
+/// Return the ordered slice of implemented SCI channel IDs for `id`.
+/// Handles sparse numbering on `RA8E1` (`0..4, 9`) and `RA4T1` (`0, 9`).
+pub fn sciChannelsFor(id: device.DeviceId) []const u8 {
+    return switch (id) {
+        .ra8d2, .ra8p1 => &ra8.sci_channels,
+        .ra8e1 => &ra8e1.sci_channels,
+        .ra4t1 => &ra4t1.sci_channels,
+    };
+}
+
+/// Return the bitmask of implemented SCI channels for `id` (`bit N == 1` iff
+/// `SCIN` is implemented on silicon).
+pub fn sciChannelMaskFor(id: device.DeviceId) u16 {
+    return switch (id) {
+        .ra8d2, .ra8p1 => ra8.sci_channel_mask,
+        .ra8e1 => ra8e1.sci_channel_mask,
+        .ra4t1 => ra4t1.sci_channel_mask,
+    };
+}
+
+/// True if SCI channel `channel` exists on `id` (safe for sparse-channel MCUs
+/// such as `RA8E1` and `RA4T1`, where `SCI9` exists despite `counts.sci < 10`).
+pub fn hasSciChannel(id: device.DeviceId, channel: u8) bool {
+    if (channel >= 16) return false;
+    return (sciChannelMaskFor(id) & (@as(u16, 1) << @intCast(channel))) != 0;
+}
+
+/// Return device-accurate peripheral inventory, sparse SCI channel list, and
+/// MSTP controller defaults.
 pub fn forDevice(id: device.DeviceId) DevicePeriph {
     const dev_bus = bus.forDevice(id);
     return switch (id) {
-        .ra8d2, .ra8p1 => .{
+        .ra8d2 => .{
             .counts = countsFor(id),
             .mstp_base = dev_bus.mstp_base,
             .mstp_reset_a = ra8.mstp_reset_a,
             .mstp_reset_rest = ra8.mstp_reset_rest,
+            .mstp_sram = &ra8.mstp_sram,
+            .sci_channels = sciChannelsFor(id),
+            .sci_channel_mask = sciChannelMaskFor(id),
+        },
+        .ra8p1 => .{
+            .counts = countsFor(id),
+            .mstp_base = dev_bus.mstp_base,
+            .mstp_reset_a = ra8p1.mstp_reset_a,
+            .mstp_reset_rest = ra8p1.mstp_reset_rest,
+            .mstp_sram = &ra8p1.mstp_sram,
+            .sci_channels = sciChannelsFor(id),
+            .sci_channel_mask = sciChannelMaskFor(id),
         },
         .ra8e1 => .{
             .counts = countsFor(id),
             .mstp_base = dev_bus.mstp_base,
             .mstp_reset_a = ra8e1.mstp_reset_a,
             .mstp_reset_rest = ra8e1.mstp_reset_rest,
+            .mstp_sram = &ra8e1.mstp_sram,
+            .sci_channels = sciChannelsFor(id),
+            .sci_channel_mask = sciChannelMaskFor(id),
         },
         .ra4t1 => .{
             .counts = countsFor(id),
             .mstp_base = dev_bus.mstp_base,
             .mstp_reset_a = ra4t1.mstp_reset_a,
             .mstp_reset_rest = ra4t1.mstp_reset_rest,
+            .mstp_sram = &ra4t1.mstp_sram,
+            .sci_channels = sciChannelsFor(id),
+            .sci_channel_mask = sciChannelMaskFor(id),
         },
     };
 }
 
-fn verifyFamilies(families: []const Family) void {
+const Window = struct {
+    base: u32,
+    size: u32,
+
+    fn end(self: Window) u64 {
+        return @as(u64, self.base) + self.size;
+    }
+};
+
+fn verifyFamilies(
+    families: []const Family,
+    bus_base: u32,
+    bus_end: u64,
+    fixed_controllers: []const Window,
+) void {
     for (families, 0..) |fam, i| {
         if (fam.count == 0 or fam.stride == 0) @compileError("empty peripheral family");
         if (fam.mstp.len != fam.count) @compileError("peripheral count != mstp bit table length");
-        if (fam.base < bus.periph_base or fam.end() > bus.periph_ns_base) {
-            @compileError("peripheral family outside Secure peripheral bus window");
+        if (fam.base < bus_base or fam.end() > bus_end) {
+            @compileError("peripheral family outside device Secure peripheral bus window");
+        }
+        for (fixed_controllers) |ctrl| {
+            const overlaps_ctrl = @as(u64, fam.base) < ctrl.end() and @as(u64, ctrl.base) < fam.end();
+            if (overlaps_ctrl) @compileError("peripheral family overlaps fixed SoC controller window");
         }
         for (families[i + 1 ..]) |other| {
             const overlaps = @as(u64, fam.base) < other.end() and @as(u64, other.base) < fam.end();
@@ -574,10 +845,59 @@ fn verifyFamilies(families: []const Family) void {
 }
 
 comptime {
-    @setEvalBranchQuota(10_000);
-    verifyFamilies(&ra8.families);
-    verifyFamilies(&ra4t1.families);
+    @setEvalBranchQuota(20_000);
+
+    const ra8_fixed = [_]Window{
+        .{ .base = sysc.base, .size = sysc.window_size },
+        .{ .base = bus.icu_common_base, .size = 0x1000 },
+        .{ .base = bus.icu_base, .size = 0x1000 },
+        .{ .base = bus.cpscu_base, .size = 0x1000 },
+        .{ .base = bus.mstp_base, .size = 0x1000 },
+        .{ .base = bus.pscu_base, .size = 0x1000 },
+    };
+    const ra8e1_fixed = [_]Window{
+        .{ .base = sysc.base, .size = sysc.window_size },
+        .{ .base = bus.ra8e1.icu_common_base, .size = 0x1000 },
+        .{ .base = bus.ra8e1.icu_base, .size = 0x1000 },
+        .{ .base = bus.ra8e1.cpscu_base, .size = 0x1000 },
+        .{ .base = bus.ra8e1.dma_base, .size = 0x400 },
+        .{ .base = bus.ra8e1.mstp_base, .size = 0x1000 },
+        .{ .base = bus.ra8e1.pscu_base, .size = 0x1000 },
+    };
+    const ra4t1_fixed = [_]Window{
+        .{ .base = sysc.base, .size = sysc.forDevice(.ra4t1).window_size },
+        .{ .base = bus.ra4t1.icu_base, .size = 0x1000 },
+        .{ .base = bus.ra4t1.mstp_base, .size = 0x1000 },
+        .{ .base = bus.ra4t1.pscu_base, .size = 0x1000 },
+    };
+
+    verifyFamilies(&ra8.families, bus.periph_base, bus.periph_ns_base, &ra8_fixed);
+    verifyFamilies(&ra8p1.families, bus.periph_base, bus.periph_ns_base, &ra8_fixed);
+    verifyFamilies(&ra8e1.families, bus.ra8e1.periph_base, bus.ra8e1.periph_ns_base, &ra8e1_fixed);
+    verifyFamilies(
+        &ra4t1.families,
+        bus.ra4t1.periph_base,
+        @as(u64, bus.ra4t1.periph_base) + bus.ra4t1.periph_window_size,
+        &ra4t1_fixed,
+    );
+
     if (ra8.agt.count != 2) @compileError("RA8 AGT count must be 2");
     if (ra8.acmphs.count != 4) @compileError("RA8 ACMPHS count must be 4");
     if (ra8.i3c.count != 1) @compileError("RA8 I3C count must be 1");
+
+    for ([_]device.DeviceId{ .ra8d2, .ra8p1, .ra8e1, .ra4t1 }) |id| {
+        const dp = forDevice(id);
+        if (dp.mstp_sram.len != id.sramBankCount()) {
+            @compileError("mstp_sram length != device sramBankCount");
+        }
+        if (dp.sci_channels.len != dp.counts.sci) {
+            @compileError("sci_channels length != counts.sci");
+        }
+        if (@popCount(dp.sci_channel_mask) != dp.counts.sci) {
+            @compileError("popCount(sci_channel_mask) != counts.sci");
+        }
+        for (dp.sci_channels) |ch| {
+            if (!hasSciChannel(id, ch)) @compileError("sci_channels entry missing from sci_channel_mask");
+        }
+    }
 }

@@ -7,6 +7,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -15,14 +19,113 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - name: Install Zig 0.17.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Zig 0.17.0 (SHA-256 verified)
+        env:
+          ZIG_VERSION: '0.17.0'
+          ZIG_SHA256: '1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026'
         run: |
-          curl -fsSL "https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz" -o /tmp/zig.tar.xz
-          mkdir -p /tmp/zig-0.17.0
-          tar -xf /tmp/zig.tar.xz -C /tmp/zig-0.17.0 --strip-components=1
-          echo "/tmp/zig-0.17.0" >> "$GITHUB_PATH"
+          set -euo pipefail
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o /tmp/zig.tar.xz
+          echo "${ZIG_SHA256}  /tmp/zig.tar.xz" | sha256sum -c -
+          mkdir -p "/tmp/zig-${ZIG_VERSION}"
+          tar -xf /tmp/zig.tar.xz -C "/tmp/zig-${ZIG_VERSION}" --strip-components=1
+          echo "/tmp/zig-${ZIG_VERSION}" >> "$GITHUB_PATH"
       - name: Verify formatting
-        run: zig fmt --check build.zig src
-      - name: Run unit tests
+        run: zig fmt --check build.zig build.zig.zon src
+      - name: Enforce .zig-test-contract.json
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re, sys
+
+          contract = json.loads(pathlib.Path(".zig-test-contract.json").read_text())
+          roots = contract["test_roots"]
+          covered = set(contract["covered_sources"])
+          min_tests = int(contract["minimum_tests"])
+
+          actual_src = {str(p).replace("\\", "/") for p in pathlib.Path("src").rglob("*.zig")}
+          if covered != actual_src:
+              sys.exit(f"covered_sources mismatch: contract={sorted(covered)} actual={sorted(actual_src)}")
+
+          named_tests = 0
+          for root in roots:
+              p = pathlib.Path(root)
+              if not p.is_file():
+                  sys.exit(f"missing test root: {root}")
+              text = p.read_text()
+              if "refAllDeclsRecursive" not in text:
+                  sys.exit(f"{root} must invoke refAllDeclsRecursive")
+              named_tests += len(re.findall(r'^\s*test\s+"[^"]+"\s*\{', text, re.M))
+
+          if named_tests < min_tests:
+              sys.exit(f"named test count {named_tests} < minimum_tests {min_tests}")
+          print(f"Contract OK: {len(actual_src)} covered sources, {named_tests} named tests (>= {min_tests})")
+          PY
+      - name: Run unit tests (Debug)
         run: zig build test --summary all
+      - name: Run unit tests (ReleaseSafe)
+        run: zig build test -Doptimize=ReleaseSafe --summary all
+      - name: Verify freestanding ARMv8-M compilation
+        run: zig build check-freestanding --summary all
+      - name: Consumer dependency smoke check (dep_prefix)
+        run: |
+          set -euo pipefail
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          REL_PKG="$(realpath --relative-to="$TMPDIR" "${GITHUB_WORKSPACE}")"
+          cat <<EOF > "$TMPDIR/build.zig.zon"
+          .{
+              .name = .consumer_smoke,
+              .version = "0.0.1",
+              .fingerprint = 0x822bb40dbab2a14d,
+              .minimum_zig_version = "0.17.0",
+              .dependencies = .{
+                  .ra8_target_model = .{ .path = "${REL_PKG}" },
+              },
+              .paths = .{""},
+          }
+          EOF
+          cat <<'EOF' > "$TMPDIR/build.zig"
+          const std = @import("std");
+          pub fn build(b: *std.Build) void {
+              const target = b.standardTargetOptions(.{});
+              const optimize = b.standardOptimizeOption(.{});
+              const tm = b.dependency("ra8_target_model", .{}).module("ra8_target_model");
+              const exe = b.addExecutable(.{
+                  .name = "consumer_smoke",
+                  .root_module = b.createModule(.{
+                      .root_source_file = b.path("main.zig"),
+                      .target = target,
+                      .optimize = optimize,
+                      .imports = &.{.{ .name = "ra8_target_model", .module = tm }},
+                  }),
+              });
+              const run_step = b.step("run", "Run consumer smoke check");
+              run_step.dependOn(&b.addRunArtifact(exe).step);
+          }
+          EOF
+          cat <<'EOF' > "$TMPDIR/main.zig"
+          const std = @import("std");
+          const tm = @import("ra8_target_model");
+          pub fn main() !void {
+              const dev = tm.device.DeviceId.parseName("ra8d2") orelse return error.UnknownDevice;
+              std.debug.assert(dev.coreCount() == 2 and dev.hasM85() and dev.hasM33() and !dev.hasNpu());
+              std.debug.assert(dev.cpu0MaxHz() == 1_000_000_000 and dev.cpu1MaxHz() == 250_000_000);
+              std.debug.assert(dev.sramBankCount() == 4 and tm.device.DeviceId.ra8p1.sramBankCount() == 2);
+
+              const dual = tm.board.BoardMemmap.fromProfile(.ek_ra8d2_dualcore);
+              try dual.validateForDevice(.ra8d2);
+              const er = tm.board.BoardMemmap.fromProfile(.ra8p1_dap_ereader);
+              try er.validateForDevice(.ra8p1);
+              const t1 = tm.board.SingleCoreBoardMemmap.fromDeviceId(.ra4t1) orelse return error.UnsupportedBoard;
+              try t1.validate();
+
+              std.debug.assert(tm.bus.forDevice(.ra4t1).pscu_base == 0x400E_0000);
+              std.debug.assert(tm.sysc.forDevice(.ra8e1).prcr_ns.? == 0x5001_E3FE);
+              std.debug.assert(tm.periph.countsFor(.ra8d2).agt == 2);
+              std.debug.assert(tm.periph.hasSciChannel(.ra8e1, 9));
+              std.debug.assert(tm.irq.consoleSciEvents(.ra8d2).rxi == 0x2FC);
+              std.debug.assert(tm.irq.forDevice(.ra4t1).ielsr0_addr == 0x4000_6300);
+          }
+          EOF
+          (cd "$TMPDIR" && zig build run)
