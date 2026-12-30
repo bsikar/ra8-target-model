@@ -211,8 +211,10 @@ pub const sram_banks = struct {
         };
     }
 
-    pub fn totalBytes(banks: []const SramBank) u32 {
-        var total: u32 = 0;
+    /// Total byte capacity summed across `banks`, widened to `u64` to prevent
+    /// `u32` overflow on arbitrary inputs.
+    pub fn totalBytes(banks: []const SramBank) u64 {
+        var total: u64 = 0;
         for (banks) |b| total += b.size;
         return total;
     }
