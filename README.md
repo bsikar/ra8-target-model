@@ -49,6 +49,8 @@ zig build test --summary all
 zig build check-freestanding --summary all
 ```
 
+Part of the [RA8 ecosystem](https://github.com/search?q=user%3Absikar+topic%3Ara8&type=repositories).
+
 ## License
 
 MIT. See [`LICENSE`](LICENSE).
