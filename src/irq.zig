@@ -33,7 +33,7 @@ pub const ConsoleEvents = struct {
 
 /// Per-core ICU and NVIC geometry for secondary CPU1 (Cortex-M33 on dual-core
 /// `RA8D2`/`RA8P1`). On `RA8D2`/`RA8P1`, ICU0 (CPU0) and ICU1 (CPU1) are banked
-/// by the issuing bus master at the same `0x4000_C000` address (`HUM Ch. 14.2`).
+/// by the issuing bus initiator at the same `0x4000_C000` address (`HUM Ch. 14.2`).
 pub const CoreIrq = struct {
     icu_base: u32,
     ielsr_offset: u32,
@@ -45,7 +45,7 @@ pub const CoreIrq = struct {
     nvic_irq_lines: u16,
     nvic_prio_bits: u8,
     /// True when CPU1 accesses its private ICU registers through the same bus
-    /// address as CPU0 (banked per bus master in hardware).
+    /// address as CPU0 (banked per bus initiator in hardware).
     banked_at_same_address: bool,
 
     /// Address of CPU1 `IELSR[slot]`, or `null` if `slot >= ielsr_count` or on
