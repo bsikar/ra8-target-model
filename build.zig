@@ -80,6 +80,21 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
+    const lib_module = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const lib = b.addLibrary(.{
+        .name = "ra8_target_model",
+        .linkage = .static,
+        .root_module = lib_module,
+    });
+    lib.link_function_sections = true;
+    lib.link_data_sections = true;
+    lib.bundle_compiler_rt = lib.root_module.resolved_target.?.result.os.tag != .freestanding;
+    b.installArtifact(lib);
+
     const test_step = b.step("test", "Run Zig ra8_target_model tests");
 
     const test_module = b.createModule(.{
