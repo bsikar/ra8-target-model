@@ -9,7 +9,7 @@ Zero-dependency Zig Renesas RA target model (`RA8D2`, `RA8P1`, `RA8E1`, `RA4T1`)
 ## Usage
 
 ```bash
-zig fetch --save https://github.com/bsikar/ra8-target-model/archive/refs/tags/v0.1.4.tar.gz
+zig fetch --save https://github.com/bsikar/ra8-target-model/archive/refs/tags/v0.1.5.tar.gz
 ```
 
 ```zig

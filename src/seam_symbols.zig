@@ -2,7 +2,7 @@
 //! Copyright (c) 2026 Brighton Sikarskie
 //!
 //! Canonical ELF, linker-script, CPU1, single-core, IPC, bootloader,
-//! diagnostic, and RTOS / TXM inspection symbol names.
+//! diagnostic, and RTOS / module-loader inspection symbol names.
 
 /// Primary core reset entry handler symbol in ELF vector table.
 pub const reset_handler = "Reset_Handler";
@@ -69,7 +69,9 @@ pub const cpu1_data_load = "g_ra8_ls_cpu1_data_load";
 pub const cpu1_bss_start = "g_ra8_ls_cpu1_bss_start";
 /// Linker-defined end of CPU1 `.bss` in `SRAM_CPU1`.
 pub const cpu1_bss_end = "g_ra8_ls_cpu1_bss_end";
-/// Linker-defined preamble address of CPU1 `.txm_module` section.
+/// Linker-defined preamble address of CPU1 `.rtos_module` section.
+pub const cpu1_mod_start = "g_ra8_ls_cpu1_mod_start";
+/// Deprecated migration alias for `cpu1_mod_start` (removed after downstream cutover).
 pub const cpu1_txm_module_start = "g_ra8_ls_cpu1_txm_module_start";
 
 /// Single-core (`FPB-RA8E1` / `FPB-RA4T1`) top-of-stack linker symbol.
@@ -95,15 +97,26 @@ pub const dfu_trigger = "g_dfu_trigger";
 /// Versioned fixed-capacity UI widget inspection channel symbol.
 pub const widget_debug_tree = "fw_widget_debug_tree";
 
-/// ThreadX active thread control-block pointer symbol.
+/// Native `fw_rtos` active thread control-block pointer symbol.
+pub const fw_rtos_current_thread = "g_fw_rtos_current_thread";
+/// Native `fw_rtos` circular list head of created thread control blocks.
+pub const fw_rtos_created_threads = "g_fw_rtos_created_threads";
+/// Native `fw_rtos` count of created threads in the circular list.
+pub const fw_rtos_created_count = "g_fw_rtos_created_count";
+/// Native `fw_rtos` module-loader linked-list head of loaded modules.
+pub const fw_mod_loaded_list = "g_fw_mod_loaded_list";
+/// Native `fw_rtos` module-loader last memory-protection fault diagnostic record.
+pub const fw_mod_memory_fault_info = "g_fw_mod_memory_fault_info";
+
+/// Deprecated migration alias for `fw_rtos_current_thread` (removed after downstream cutover).
 pub const tx_thread_current_ptr = "_tx_thread_current_ptr";
-/// ThreadX circular list head of created thread control blocks.
+/// Deprecated migration alias for `fw_rtos_created_threads` (removed after downstream cutover).
 pub const tx_thread_created_ptr = "_tx_thread_created_ptr";
-/// ThreadX count of created threads in the circular list.
+/// Deprecated migration alias for `fw_rtos_created_count` (removed after downstream cutover).
 pub const tx_thread_created_count = "_tx_thread_created_count";
-/// ThreadX Modules linked-list head of loaded modules.
+/// Deprecated migration alias for `fw_mod_loaded_list` (removed after downstream cutover).
 pub const txm_loaded_list_ptr = "_txm_module_manager_loaded_list_ptr";
-/// ThreadX Modules last memory-protection fault diagnostic record.
+/// Deprecated migration alias for `fw_mod_memory_fault_info` (removed after downstream cutover).
 pub const txm_memory_fault_info = "_txm_module_manager_memory_fault_info";
 
 /// Complete ordered catalog of all canonical seam symbols.
@@ -139,6 +152,7 @@ pub const all = [_][]const u8{
     cpu1_data_load,
     cpu1_bss_start,
     cpu1_bss_end,
+    cpu1_mod_start,
     cpu1_txm_module_start,
     single_core_estack,
     single_core_sidata,
@@ -150,6 +164,11 @@ pub const all = [_][]const u8{
     ipc_mailbox_size,
     dfu_trigger,
     widget_debug_tree,
+    fw_rtos_current_thread,
+    fw_rtos_created_threads,
+    fw_rtos_created_count,
+    fw_mod_loaded_list,
+    fw_mod_memory_fault_info,
     tx_thread_current_ptr,
     tx_thread_created_ptr,
     tx_thread_created_count,
