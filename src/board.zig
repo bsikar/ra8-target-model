@@ -149,13 +149,14 @@ pub const ValidationError = error{
 pub const Profile = enum {
     ek_ra8d2,
     ek_ra8d2_dualcore,
+    ra8d2_dualcore_no_sdram,
     ra8p1,
     ra8p1_dap_ereader,
 
     /// Return the target MCU `DeviceId` corresponding to this profile.
     pub fn deviceId(self: Profile) device.DeviceId {
         return switch (self) {
-            .ek_ra8d2, .ek_ra8d2_dualcore => .ra8d2,
+            .ek_ra8d2, .ek_ra8d2_dualcore, .ra8d2_dualcore_no_sdram => .ra8d2,
             .ra8p1, .ra8p1_dap_ereader => .ra8p1,
         };
     }
@@ -193,6 +194,13 @@ pub const BoardMemmap = struct {
     shared_ipc_sram: ?Region = null,
     ospi_cs0: ?Region = null,
     ospi_cs1: ?Region = null,
+    /// CPU1 (Cortex-M33) private 64 KiB Code TCM (`0x0000_0000`, banked per core).
+    cpu1_ctcm: ?Region = null,
+    /// CPU1 (Cortex-M33) private 64 KiB System TCM (`0x2000_0000`, banked per core).
+    cpu1_stcm: ?Region = null,
+    /// True when external SDRAM is populated (`sdram` must be non-empty).
+    /// Set `false` for on-chip-only RA8D2 boards such as `ra8-espresso-controller`.
+    has_sdram: bool = true,
 
     /// Return the 8 core physical (Secure-view) memory regions of this board.
     pub fn physicalRegions(self: BoardMemmap) [8]Region {
@@ -251,6 +259,7 @@ pub const BoardMemmap = struct {
         return switch (profile) {
             .ek_ra8d2 => ek_ra8d2,
             .ek_ra8d2_dualcore => ek_ra8d2_dualcore,
+            .ra8d2_dualcore_no_sdram => ra8d2_dualcore_no_sdram,
             .ra8p1 => ra8p1,
             .ra8p1_dap_ereader => ra8p1_dap_ereader,
         };
@@ -265,10 +274,35 @@ pub const BoardMemmap = struct {
     /// physical SRAM banks of `RA8D2` (4 banks) vs `RA8P1` (2 banks).
     pub fn validate(self: BoardMemmap) ValidationError!void {
         const all_regs = self.allRegions();
-        for (all_regs) |r| {
+        for (all_regs, 0..) |r, idx| {
+            const is_sdram = idx == 7;
+            if (is_sdram and !self.has_sdram) {
+                if (!r.isEmpty()) return error.ExceedsSiliconCapacity;
+                continue;
+            }
             if (r.isEmpty()) return error.EmptyRegion;
             if (!r.isValid32()) return error.AddressSpaceOverflow;
             if (!r.isAligned(min_region_alignment)) return error.UnalignedRegion;
+        }
+
+        // Validate CPU1-private CTCM/STCM (banked per core at 0x0000_0000 and
+        // 0x2000_0000, separate from CPU0's ITCM/DTCM).
+        const cap_tcm = device.capacity;
+        if (self.cpu1_ctcm) |r| {
+            if (r.isEmpty()) return error.EmptyRegion;
+            if (!r.isValid32()) return error.AddressSpaceOverflow;
+            if (!r.isAligned(min_region_alignment)) return error.UnalignedRegion;
+            if (regionTouchesIdauNsAlias(r)) return error.InvalidSecureAliasBit;
+            if (regionOverlapsMmio(r)) return error.OverlapsMmio;
+            if (!withinWindow(r, device.mem.ctcm_base, cap_tcm.m33_ctcm_bytes)) return error.ExceedsSiliconCapacity;
+        }
+        if (self.cpu1_stcm) |r| {
+            if (r.isEmpty()) return error.EmptyRegion;
+            if (!r.isValid32()) return error.AddressSpaceOverflow;
+            if (!r.isAligned(min_region_alignment)) return error.UnalignedRegion;
+            if (regionTouchesIdauNsAlias(r)) return error.InvalidSecureAliasBit;
+            if (regionOverlapsMmio(r)) return error.OverlapsMmio;
+            if (!withinWindow(r, device.mem.stcm_base, cap_tcm.m33_stcm_bytes)) return error.ExceedsSiliconCapacity;
         }
 
         // `cpu1_mram` may be either Secure (bit[28]=0, below CMS) or Non-Secure
@@ -413,7 +447,7 @@ pub const BoardMemmap = struct {
             if (r.overlaps(ns_sram_phys)) return error.InvalidNsSramBacking;
         }
 
-        if (!withinWindow(self.sdram, device.mem.sdram_base, cap.sdram_window_bytes)) {
+        if (self.has_sdram and !withinWindow(self.sdram, device.mem.sdram_base, cap.sdram_window_bytes)) {
             return error.ExceedsSiliconCapacity;
         }
     }
@@ -502,6 +536,37 @@ pub const ek_ra8d2_dualcore = BoardMemmap{
     .shared_ipc_sram = .{ .base = 0x2218_0000, .size = 0x0001_0000 }, // 64 KiB shared IPC SRAM (SRAM3)
     .ospi_cs0 = null,
     .ospi_cs1 = .{ .base = 0x9000_0000, .size = 0x0400_0000 }, // 64 MiB Octo-SPI NOR on OM_0_CS1
+    .cpu1_ctcm = .{ .base = 0x0000_0000, .size = 0x0001_0000 }, // 64 KiB CPU1 M33 CTCM
+    .cpu1_stcm = .{ .base = 0x2000_0000, .size = 0x0001_0000 }, // 64 KiB CPU1 M33 STCM
+};
+
+/// Dual-core RA8D2 on-chip-only (zero external SDRAM) memory profile suitable
+/// for embedded products such as `ra8-espresso-controller`:
+/// - Code MRAM (`CMS = 768 KiB`): 512 KiB CPU0 Secure (`0x0200_0000`),
+///   256 KiB CPU1 Secure (`0x0208_0000`), 256 KiB Non-Secure (`0x120C_0000`).
+/// - 4-bank SRAM (`1664 KiB`): `SRAM0..1` CPU0 Secure + display FB
+///   (`0x2200_0000..0x2210_0000`), `SRAM2` Non-Secure (`0x3210_0000`, 512 KiB),
+///   `SRAM3` Secure shared IPC (`0x2218_0000`, 64 KiB) + CPU1 (`0x2219_0000`, 64 KiB).
+/// - TCM: 64 KiB M85 ITCM/DTCM + 64 KiB M33 CTCM/STCM. Zero external SDRAM.
+pub const ra8d2_dualcore_no_sdram = BoardMemmap{
+    .mram = .{ .base = 0x0200_0000, .size = 0x0008_0000 },
+    .ofs_cfg = .{ .base = 0x02C9_F000, .size = 0x0000_0800 },
+    .ofs_otp = .{ .base = 0x02E0_7000, .size = 0x0001_1000 },
+    .itcm = .{ .base = 0x0000_0000, .size = 0x0001_0000 },
+    .dtcm = .{ .base = 0x2000_0000, .size = 0x0001_0000 },
+    .sram = .{ .base = 0x2200_0000, .size = 0x000F_FF00 },
+    .noinit = .{ .base = 0x220F_FF00, .size = 0x0000_0100 },
+    .sdram = .{ .base = 0x6800_0000, .size = 0 },
+    .ns_mram = .{ .base = 0x120C_0000, .size = 0x0004_0000 },
+    .ns_sram = .{ .base = 0x3210_0000, .size = 0x0008_0000 },
+    .cpu1_mram = .{ .base = 0x0208_0000, .size = 0x0004_0000 },
+    .cpu1_sram = .{ .base = 0x2219_0000, .size = 0x0001_0000 },
+    .shared_ipc_sram = .{ .base = 0x2218_0000, .size = 0x0001_0000 },
+    .ospi_cs0 = null,
+    .ospi_cs1 = null,
+    .cpu1_ctcm = .{ .base = 0x0000_0000, .size = 0x0001_0000 },
+    .cpu1_stcm = .{ .base = 0x2000_0000, .size = 0x0001_0000 },
+    .has_sdram = false,
 };
 
 /// Renesas RA8P1 (R7KA8P1KFLCAC) base target board memory map (shares EK-RA8D2 layout).
@@ -532,6 +597,8 @@ pub const ra8p1_dap_ereader = BoardMemmap{
     .shared_ipc_sram = .{ .base = 0x2210_0000, .size = 0x0001_0000 }, // 64 KiB Secure shared IPC mailbox (SRAM1 low)
     .ospi_cs0 = null,
     .ospi_cs1 = .{ .base = 0x9000_0000, .size = 0x0400_0000 }, // 64 MiB IS25LX512M-JHLE on OM_0_CS1
+    .cpu1_ctcm = .{ .base = 0x0000_0000, .size = 0x0001_0000 }, // 64 KiB CPU1 M33 CTCM
+    .cpu1_stcm = .{ .base = 0x2000_0000, .size = 0x0001_0000 }, // 64 KiB CPU1 M33 STCM
 };
 
 const SingleCoreSiliconLimits = struct {
@@ -544,6 +611,8 @@ const SingleCoreSiliconLimits = struct {
     factory: Region,
     code_opt: Region,
     data_opt: ?Region,
+    ospi_cs0: ?Region,
+    ospi_cs1: ?Region,
 };
 
 const ra8e1_silicon_limits = SingleCoreSiliconLimits{
@@ -556,6 +625,8 @@ const ra8e1_silicon_limits = SingleCoreSiliconLimits{
     .factory = .{ .base = 0x0300_8000, .size = 0x1000 },
     .code_opt = .{ .base = 0x0300_A000, .size = 0x1000 },
     .data_opt = .{ .base = 0x2703_0000, .size = 0x1000 },
+    .ospi_cs0 = .{ .base = 0x8000_0000, .size = 0x1000_0000 },
+    .ospi_cs1 = .{ .base = 0x9000_0000, .size = 0x1000_0000 },
 };
 
 const ra4t1_silicon_limits = SingleCoreSiliconLimits{
@@ -568,6 +639,8 @@ const ra4t1_silicon_limits = SingleCoreSiliconLimits{
     .factory = .{ .base = 0x0100_8000, .size = 0x1000 },
     .code_opt = .{ .base = 0x0100_A000, .size = 0x1000 },
     .data_opt = null,
+    .ospi_cs0 = null,
+    .ospi_cs1 = null,
 };
 
 fn checkOptionalWithin(actual: ?Region, limit: ?Region) ValidationError!void {
@@ -591,10 +664,17 @@ pub const SingleCoreBoardMemmap = struct {
     standby_sram: ?Region = null,
     /// Read-only Factory Flash (`PNR0..3`, `UIDR`, `MCUVER`).
     factory: ?Region = null,
+    /// 16-byte Unique ID (`UIDR0..3`) sub-window inside `factory`
+    /// (`0x0300_8190` on `RA8E1`; `0x0100_8190` on `RA4T1`).
+    uidr: ?Region = null,
     /// Code Flash Option-Setting Memory (`OFS0/1`, `BPS`, `SAS`, etc.).
     code_opt: ?Region = null,
     /// Data Flash Option-Setting Memory (`RA8E1` only; `null` on `RA4T1`).
     data_opt: ?Region = null,
+    /// External Octal-SPI CS0 XIP aperture (`0x8000_0000`, `RA8E1` only).
+    ospi_cs0: ?Region = null,
+    /// External Octal-SPI CS1 XIP aperture (`0x9000_0000`, `RA8E1` only).
+    ospi_cs1: ?Region = null,
 
     /// Return the canonical single-core board memory map for `id`, or `null`
     /// for dual-core MCUs (see `BoardMemmap.fromDeviceId`).
@@ -607,20 +687,22 @@ pub const SingleCoreBoardMemmap = struct {
     }
 
     fn validateCommon(self: SingleCoreBoardMemmap, check_idau_bit28: bool) ValidationError!void {
-        const linker_candidates = [6]?Region{
+        const linker_candidates = [8]?Region{
             self.code_flash,
             self.data_flash,
             self.sram,
             self.itcm,
             self.dtcm,
             self.standby_sram,
+            self.ospi_cs0,
+            self.ospi_cs1,
         };
         const rom_candidates = [3]?Region{
             self.factory,
             self.code_opt,
             self.data_opt,
         };
-        var present: [9]Region = undefined;
+        var present: [11]Region = undefined;
         var count: usize = 0;
 
         for (linker_candidates) |maybe_r| {
@@ -642,6 +724,16 @@ pub const SingleCoreBoardMemmap = struct {
             if (regionOverlapsMmio(r)) return error.OverlapsMmio;
             present[count] = r;
             count += 1;
+        }
+        if (self.uidr) |u| {
+            if (u.isEmpty()) return error.EmptyRegion;
+            if (!u.isValid32()) return error.AddressSpaceOverflow;
+            if (!u.isAligned(min_rom_window_alignment)) return error.UnalignedRegion;
+            if (check_idau_bit28 and regionTouchesIdauNsAlias(u)) return error.InvalidSecureAliasBit;
+            if (regionOverlapsMmio(u)) return error.OverlapsMmio;
+            if (self.factory) |f| {
+                if (!withinWindow(u, f.base, f.size)) return error.ExceedsSiliconCapacity;
+            }
         }
         for (0..count) |i| {
             for (i + 1..count) |j| {
@@ -673,8 +765,11 @@ pub const SingleCoreBoardMemmap = struct {
         try checkOptionalWithin(self.dtcm, limits.dtcm);
         try checkOptionalWithin(self.standby_sram, limits.standby_sram);
         try checkOptionalWithin(self.factory, limits.factory);
+        try checkOptionalWithin(self.uidr, limits.factory);
         try checkOptionalWithin(self.code_opt, limits.code_opt);
         try checkOptionalWithin(self.data_opt, limits.data_opt);
+        try checkOptionalWithin(self.ospi_cs0, limits.ospi_cs0);
+        try checkOptionalWithin(self.ospi_cs1, limits.ospi_cs1);
     }
 
     /// Validate all declared regions. When `device_id` is set (as on canonical
@@ -702,8 +797,11 @@ pub const fpb_ra8e1 = SingleCoreBoardMemmap{
     .dtcm = .{ .base = 0x2000_0000, .size = 16 * 1024 },
     .standby_sram = .{ .base = 0x2600_0000, .size = 1024 },
     .factory = .{ .base = 0x0300_80F0, .size = 0x0000_00C4 },
+    .uidr = .{ .base = 0x0300_8190, .size = 0x0000_0010 },
     .code_opt = .{ .base = 0x0300_A100, .size = 0x0000_0200 },
     .data_opt = .{ .base = 0x2703_0050, .size = 0x0000_0828 },
+    .ospi_cs0 = .{ .base = 0x8000_0000, .size = 0x1000_0000 },
+    .ospi_cs1 = .{ .base = 0x9000_0000, .size = 0x1000_0000 },
 };
 
 /// Renesas FPB-RA4T1 (`R7FA4T1BB3CFM`, single-core Cortex-M33) memory map
@@ -714,6 +812,7 @@ pub const fpb_ra4t1 = SingleCoreBoardMemmap{
     .data_flash = .{ .base = 0x0800_0000, .size = 4 * 1024 },
     .sram = .{ .base = 0x2000_0000, .size = 40 * 1024 },
     .factory = .{ .base = 0x0100_80F0, .size = 0x0000_00C4 },
+    .uidr = .{ .base = 0x0100_8190, .size = 0x0000_0010 },
     .code_opt = .{ .base = 0x0100_A100, .size = 0x0000_0200 },
     .data_opt = null,
 };
@@ -722,6 +821,7 @@ comptime {
     @setEvalBranchQuota(20_000);
     if (ek_ra8d2.validateForDevice(.ra8d2)) |_| {} else |_| @compileError("invalid ek_ra8d2 board memmap");
     if (ek_ra8d2_dualcore.validateForDevice(.ra8d2)) |_| {} else |_| @compileError("invalid ek_ra8d2_dualcore board memmap");
+    if (ra8d2_dualcore_no_sdram.validateForDevice(.ra8d2)) |_| {} else |_| @compileError("invalid ra8d2_dualcore_no_sdram board memmap");
     if (ra8p1.validateForDevice(.ra8p1)) |_| {} else |_| @compileError("invalid ra8p1 board memmap");
     if (ra8p1_dap_ereader.validateForDevice(.ra8p1)) |_| {} else |_| @compileError("invalid ra8p1_dap_ereader board memmap");
     if (fpb_ra8e1.validateForDevice(.ra8e1)) |_| {} else |_| @compileError("invalid fpb_ra8e1 board memmap");
