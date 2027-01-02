@@ -1048,8 +1048,39 @@ const unit_tests = struct {
             tm.seam_symbols.single_core_sbss,
             tm.seam_symbols.ipc_mailbox_base,
             tm.seam_symbols.ipc_mailbox_size,
+            tm.seam_symbols.cpu1_mod_start,
+            tm.seam_symbols.fw_rtos_current_thread,
+            tm.seam_symbols.fw_rtos_created_threads,
+            tm.seam_symbols.fw_rtos_created_count,
+            tm.seam_symbols.fw_mod_loaded_list,
+            tm.seam_symbols.fw_mod_memory_fault_info,
         }) |sym| {
             try std.testing.expect(tm.seam_symbols.isCanonical(sym));
+        }
+    }
+
+    test "seam_symbols exposes native fw_rtos and fw_mod constants alongside migration aliases" {
+        try std.testing.expectEqualStrings("g_ra8_ls_cpu1_mod_start", tm.seam_symbols.cpu1_mod_start);
+        try std.testing.expectEqualStrings("g_fw_rtos_current_thread", tm.seam_symbols.fw_rtos_current_thread);
+        try std.testing.expectEqualStrings("g_fw_rtos_created_threads", tm.seam_symbols.fw_rtos_created_threads);
+        try std.testing.expectEqualStrings("g_fw_rtos_created_count", tm.seam_symbols.fw_rtos_created_count);
+        try std.testing.expectEqualStrings("g_fw_mod_loaded_list", tm.seam_symbols.fw_mod_loaded_list);
+        try std.testing.expectEqualStrings("g_fw_mod_memory_fault_info", tm.seam_symbols.fw_mod_memory_fault_info);
+
+        const native_pairs = [_][2][]const u8{
+            .{ tm.seam_symbols.cpu1_mod_start, tm.seam_symbols.cpu1_txm_module_start },
+            .{ tm.seam_symbols.fw_rtos_current_thread, tm.seam_symbols.tx_thread_current_ptr },
+            .{ tm.seam_symbols.fw_rtos_created_threads, tm.seam_symbols.tx_thread_created_ptr },
+            .{ tm.seam_symbols.fw_rtos_created_count, tm.seam_symbols.tx_thread_created_count },
+            .{ tm.seam_symbols.fw_mod_loaded_list, tm.seam_symbols.txm_loaded_list_ptr },
+            .{ tm.seam_symbols.fw_mod_memory_fault_info, tm.seam_symbols.txm_memory_fault_info },
+        };
+        for (native_pairs) |pair| {
+            try std.testing.expect(!std.mem.eql(u8, pair[0], pair[1]));
+            try std.testing.expect(tm.seam_symbols.isValidIdentifier(pair[0]));
+            try std.testing.expect(tm.seam_symbols.isCanonical(pair[0]));
+            try std.testing.expect(tm.seam_symbols.isValidIdentifier(pair[1]));
+            try std.testing.expect(tm.seam_symbols.isCanonical(pair[1]));
         }
     }
 
