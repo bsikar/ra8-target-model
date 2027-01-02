@@ -231,6 +231,10 @@ pub const mem = struct {
     pub const mram_base: u32 = 0x0200_0000;
     pub const itcm_base: u32 = 0x0000_0000;
     pub const dtcm_base: u32 = 0x2000_0000;
+    /// CPU1 (Cortex-M33) private Code TCM base (banked per core at 0x0000_0000).
+    pub const ctcm_base: u32 = 0x0000_0000;
+    /// CPU1 (Cortex-M33) private System TCM base (banked per core at 0x2000_0000).
+    pub const stcm_base: u32 = 0x2000_0000;
     pub const sram_base: u32 = 0x2200_0000;
     pub const sdram_base: u32 = 0x6800_0000;
     pub const ospi_cs0_base: u32 = 0x8000_0000;
@@ -240,6 +244,8 @@ pub const mem = struct {
     pub const sram_size: u32 = 0x001A_0000;
     pub const itcm_size: u32 = 0x0001_0000;
     pub const dtcm_size: u32 = 0x0001_0000;
+    pub const ctcm_size: u32 = 0x0001_0000;
+    pub const stcm_size: u32 = 0x0001_0000;
 };
 
 /// Dual-core RA8 (`RA8D2` / `RA8P1`) silicon capacities (bytes) of each
@@ -296,7 +302,9 @@ comptime {
     if (mem.mram_size == 0 or mem.mram_size > capacity.mram_bytes or
         mem.sram_size == 0 or mem.sram_size > capacity.user_sram_bytes or
         mem.itcm_size == 0 or mem.itcm_size > capacity.m85_itcm_bytes or
-        mem.dtcm_size == 0 or mem.dtcm_size > capacity.m85_dtcm_bytes)
+        mem.dtcm_size == 0 or mem.dtcm_size > capacity.m85_dtcm_bytes or
+        mem.ctcm_size == 0 or mem.ctcm_size > capacity.m33_ctcm_bytes or
+        mem.stcm_size == 0 or mem.stcm_size > capacity.m33_stcm_bytes)
     {
         @compileError("allocation floor out of silicon capacity bounds");
     }

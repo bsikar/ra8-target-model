@@ -36,7 +36,7 @@ const freestanding_check_source =
     \\}
     \\
     \\comptime {
-    \\    @setEvalBranchQuota(50_000);
+    \\    @setEvalBranchQuota(200_000);
     \\    refAllDecls(tm);
     \\}
     \\
@@ -46,6 +46,7 @@ const freestanding_check_source =
     \\    const dev_sysc = tm.sysc.forDevice(id);
     \\    const dev_irq = tm.irq.forDevice(id);
     \\    const dev_periph = tm.periph.forDevice(id);
+    \\    const dev_pinmux = tm.pinmux.forDevice(id);
     \\    const con = tm.irq.consoleSciEvents(id);
     \\
     \\    var acc: u32 = id.cpu0MaxHz() ^ id.cpu1MaxHz();
@@ -54,6 +55,8 @@ const freestanding_check_source =
     \\    acc ^= dev_irq.ielsrAddr(slot) orelse dev_irq.delsr0_addr;
     \\    acc ^= dev_irq.delsrAddr(ch) orelse dev_irq.icu_base;
     \\    acc ^= dev_periph.mstp_reset_a ^ con.rxi;
+    \\    acc ^= dev_pinmux.pfsAddr(0, ch & 0xF) orelse dev_pinmux.pwprAddr();
+    \\    acc ^= tm.pinmux.pfs.encodePsel(tm.pinmux.psel.sci_even);
     \\    acc ^= if (tm.periph.hasSciChannel(id, ch)) @as(u32, 1) else 0;
     \\    acc ^= tm.periph.ra8.gpt.instanceBase(ch) orelse 0;
     \\    acc ^= if (tm.periph.ra8.gpt.isSharedMstp(ch)) @as(u32, 2) else 0;

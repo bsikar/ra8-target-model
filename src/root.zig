@@ -12,6 +12,7 @@ pub const bus = @import("bus.zig");
 pub const device = @import("device.zig");
 pub const irq = @import("irq.zig");
 pub const periph = @import("periph.zig");
+pub const pinmux = @import("pinmux.zig");
 pub const seam_symbols = @import("seam_symbols.zig");
 pub const sysc = @import("sysc.zig");
 
@@ -38,12 +39,13 @@ fn refAllDeclsRecursive(comptime T: type) void {
 }
 
 test {
-    @setEvalBranchQuota(50_000);
+    @setEvalBranchQuota(200_000);
     refAllDeclsRecursive(board);
     refAllDeclsRecursive(bus);
     refAllDeclsRecursive(device);
     refAllDeclsRecursive(irq);
     refAllDeclsRecursive(periph);
+    refAllDeclsRecursive(pinmux);
     refAllDeclsRecursive(seam_symbols);
     refAllDeclsRecursive(sysc);
     _ = unit_tests;
@@ -1193,5 +1195,256 @@ const unit_tests = struct {
         // Dual-core DeviceId rejected by SingleCoreBoardMemmap.validateForDevice.
         try std.testing.expectError(error.UnsupportedDevice, tm.board.fpb_ra8e1.validateForDevice(.ra8d2));
         try std.testing.expectError(error.UnsupportedDevice, tm.board.fpb_ra4t1.validateForDevice(.ra8p1));
+    }
+
+    test "periph covers RA8D2/RA8P1/RA8E1/RA4T1 extended families, blocks, and RA4T1 ACMPHS=3" {
+        const d2 = tm.periph.forDevice(.ra8d2);
+        const p1 = tm.periph.forDevice(.ra8p1);
+        const e1 = tm.periph.forDevice(.ra8e1);
+        const t1 = tm.periph.forDevice(.ra4t1);
+
+        // RA8D2 / RA8P1 extended blocks & MSTP families
+        try std.testing.expectEqual(@as(?u32, 0x4000_A000), tm.periph.ra8.dmac.instanceBase(0));
+        try std.testing.expectEqual(@as(?u32, 0x4000_A400), tm.periph.ra8.dmac.instanceBase(1));
+        try std.testing.expectEqual(@as(?u32, 0x4000_AC00), tm.periph.ra8.dtc.instanceBase(0));
+        try std.testing.expectEqual(@as(?u32, 0x4000_AC80), tm.periph.ra8.dtc.instanceBase(1));
+        try std.testing.expectEqual(@as(u32, 0x4000_F000), tm.periph.ra8.cpu_ctrl.base);
+        try std.testing.expectEqual(@as(u32, 0x4001_EC40), tm.periph.ra8.bkup.base);
+        try std.testing.expectEqual(@as(u32, 0x4002_0000), tm.periph.ra8.ipc.base);
+        try std.testing.expectEqual(@as(u32, 0x4012_0000), tm.periph.ra8.mram_cmd.base);
+        try std.testing.expectEqual(@as(u32, 0x4013_C000), tm.periph.ra8.mrms.base);
+        try std.testing.expectEqual(@as(u32, 0x4013_E000), tm.periph.ra8.maci.base);
+        try std.testing.expectEqual(@as(u32, 0x4020_2000), tm.periph.ra8.rtc.base);
+        try std.testing.expectEqual(@as(u32, 0x4020_2200), tm.periph.ra8.iwdt.base);
+        try std.testing.expectEqual(@as(?u32, 0x4020_2600), tm.periph.ra8.wdt.instanceBase(0));
+        try std.testing.expectEqual(@as(?u32, 0x4020_2700), tm.periph.ra8.wdt.instanceBase(1));
+        try std.testing.expectEqual(@as(u32, 0x4032_4000), tm.periph.ra8.pdg.base);
+        try std.testing.expectEqual(@as(u16, 0x0306), tm.periph.ra8.pdg.mstpFor(0).?.packedId());
+        try std.testing.expectEqual(@as(u32, 0x4034_7400), tm.periph.ra8.vin.base);
+        try std.testing.expectEqual(@as(u32, 0x403C_8000), tm.periph.ra8.eth.eswm_ctrl.base);
+        try std.testing.expectEqual(@as(u32, 0x403C_E000), tm.periph.ra8.eth.gwca0.base);
+        try std.testing.expectEqual(@as(?u32, 0x403C_A000), tm.periph.ra8.eth.etha.instanceBase(0));
+        try std.testing.expectEqual(@as(?u32, 0x403C_C000), tm.periph.ra8.eth.etha.instanceBase(1));
+        try std.testing.expectEqual(@as(u32, 0x403E_0000), tm.periph.ra8.eth.gptp.base);
+        try std.testing.expectEqual(@as(u32, 0x4000_3C00), tm.periph.ra8.sdramc.base);
+        try std.testing.expectEqual(@as(u32, 0x4000_0000), tm.periph.ra8.rmpu.base);
+        try std.testing.expectEqual(@as(u32, 0x4040_0000), tm.periph.ra8.port.base);
+        try std.testing.expectEqual(@as(u32, 0x4040_0800), tm.periph.ra8.pfs.base);
+        try std.testing.expectEqual(@as(u32, 0x4040_0D00), tm.periph.ra8.pmisc.base);
+        try std.testing.expectEqual(@as(u8, 2), d2.counts.dmac);
+        try std.testing.expectEqual(@as(u8, 1), p1.counts.npu);
+
+        // RA8E1 extended families & silicon-exact FACI/ETHERC0 bases
+        try std.testing.expectEqual(@as(u32, 0x4026_8000), tm.periph.ra8e1.ospi.base);
+        try std.testing.expectEqual(@as(u32, 0x4025_0000), tm.periph.ra8e1.usbfs.base);
+        try std.testing.expectEqual(@as(u32, 0x4035_4000), tm.periph.ra8e1.etherc0.base);
+        try std.testing.expectEqual(@as(u32, 0x4035_4100), tm.periph.ra8e1.etherc0_base);
+        try std.testing.expectEqual(@as(u32, 0x4010_0000), tm.periph.ra8e1.faci_cmd.base);
+        try std.testing.expectEqual(@as(u32, 0x4011_E000), tm.periph.ra8e1.faci.base);
+        try std.testing.expectEqual(@as(u32, 0x4001_C100), tm.periph.ra8e1.fcache.base);
+        try std.testing.expectEqual(@as(u32, 0x403B_0000), tm.periph.ra8e1.rsip.base);
+        try std.testing.expectEqual(@as(u32, 0x4034_8000), tm.periph.ra8e1.ceu.base);
+        try std.testing.expectEqual(@as(u8, 1), e1.counts.eth);
+        try std.testing.expectEqual(@as(u8, 1), e1.counts.ospi);
+
+        // RA4T1 complete families including ACMPHS=3, SPI, I3C, CANFD, ADC12, DAC12, TFU, FACI
+        try std.testing.expectEqual(@as(u8, 3), t1.counts.acmphs);
+        try std.testing.expectEqual(@as(u8, 1), t1.counts.tfu);
+        try std.testing.expectEqual(@as(u8, 0), t1.counts.rtc);
+        try std.testing.expectEqual(@as(?u32, 0x400F_4000), tm.periph.ra4t1.acmphs.instanceBase(0));
+        try std.testing.expectEqual(@as(?u32, 0x400F_4200), tm.periph.ra4t1.acmphs.instanceBase(2));
+        try std.testing.expectEqual(@as(?u32, null), tm.periph.ra4t1.acmphs.instanceBase(3));
+        try std.testing.expectEqual(@as(u16, 0x031A), tm.periph.ra4t1.acmphs.mstpFor(2).?.packedId());
+        try std.testing.expectEqual(@as(u32, 0x4011_A000), tm.periph.ra4t1.spi.base);
+        try std.testing.expectEqual(@as(u32, 0x4011_F000), tm.periph.ra4t1.i3c.base);
+        try std.testing.expectEqual(@as(u32, 0x400B_0000), tm.periph.ra4t1.canfd.base);
+        try std.testing.expectEqual(@as(u32, 0x4017_0000), tm.periph.ra4t1.adc.base);
+        try std.testing.expectEqual(@as(u32, 0x4017_1000), tm.periph.ra4t1.dac.base);
+        try std.testing.expectEqual(@as(u32, 0x4002_1000), tm.periph.ra4t1.tfu.base);
+        try std.testing.expectEqual(@as(u32, 0x4000_5000), tm.periph.ra4t1.dmac.base);
+        try std.testing.expectEqual(@as(u32, 0x4000_5400), tm.periph.ra4t1.dtc.base);
+        try std.testing.expectEqual(@as(u32, 0x407E_0000), tm.periph.ra4t1.faci_cmd.base);
+        try std.testing.expectEqual(@as(u32, 0x407F_E000), tm.periph.ra4t1.faci.base);
+    }
+
+    test "irq complete FSP-verified ELC/ICU event tables cover all peripherals across 4 MCUs" {
+        const e8 = tm.irq.events.ra8;
+        const ee1 = tm.irq.events.ra8e1;
+        const e4 = tm.irq.events.ra4t1;
+
+        // RA8D2/RA8P1 comprehensive events
+        try std.testing.expectEqual(@as(?u16, 0x001), e8.icuIrq(0));
+        try std.testing.expectEqual(@as(?u16, 0x020), e8.icuIrq(31));
+        try std.testing.expectEqual(@as(?u16, null), e8.icuIrq(32));
+        try std.testing.expectEqual(@as(?u16, 0x047), e8.dmac0Int(7));
+        try std.testing.expectEqual(@as(?u16, 0x04F), e8.dmac1Int(7));
+        try std.testing.expectEqual(@as(u16, 0x092), e8.iwdt_underflow);
+        try std.testing.expectEqual(@as(u16, 0x093), e8.wdt0_underflow);
+        try std.testing.expectEqual(@as(u16, 0x094), e8.wdt1_underflow);
+        try std.testing.expectEqual(@as(u16, 0x09C), e8.iic0_rxi);
+        try std.testing.expectEqual(@as(u16, 0x0AB), e8.sdhimmc0_accs);
+        try std.testing.expectEqual(@as(u16, 0x0B3), e8.ssi0_txi);
+        try std.testing.expectEqual(@as(u16, 0x0BC), e8.xspi_cmp);
+        try std.testing.expectEqual(@as(u16, 0x0CC), e8.elc_software_event_0);
+        try std.testing.expectEqual(@as(u16, 0x0D7), e8.poeg0_event);
+        try std.testing.expectEqual(@as(u16, 0x181), e8.gpt0_capture_compare_a);
+        try std.testing.expectEqual(@as(u16, 0x1FC), e8.gpt13_counter_overflow);
+        try std.testing.expectEqual(@as(u16, 0x2A6), e8.ether_gwdi0);
+        try std.testing.expectEqual(@as(u16, 0x2C4), e8.sci0_rxi);
+        try std.testing.expectEqual(@as(u16, 0x318), e8.spi0_rxi);
+        try std.testing.expectEqual(@as(u16, 0x33D), e8.i3c0_rx);
+        try std.testing.expectEqual(@as(u16, 0x371), e8.rsip_tadi);
+        try std.testing.expectEqual(@as(u16, 0x382), e8.glcdc_line_detect);
+        try std.testing.expectEqual(@as(u16, 0x385), e8.drw_int);
+        try std.testing.expectEqual(@as(u16, 0x388), e8.mipidsi_seq0);
+        try std.testing.expectEqual(@as(u16, 0x38F), e8.mipicsi_rx);
+        try std.testing.expectEqual(@as(u16, 0x395), e8.vin_irq);
+        try std.testing.expectEqual(@as(u16, 0x397), e8.ceu_ceui);
+
+        // RA8E1 comprehensive events
+        try std.testing.expectEqual(@as(?u16, 0x018), ee1.dmacInt(7));
+        try std.testing.expectEqual(@as(u16, 0x031), ee1.fcu_frdyi);
+        try std.testing.expectEqual(@as(u16, 0x038), ee1.lvd_lvd1);
+        try std.testing.expectEqual(@as(u16, 0x052), ee1.iwdt_underflow);
+        try std.testing.expectEqual(@as(u16, 0x05A), ee1.usbfs_int);
+        try std.testing.expectEqual(@as(u16, 0x120), ee1.edmac0_eint);
+        try std.testing.expectEqual(@as(u16, 0x124), ee1.sci0_rxi);
+        try std.testing.expectEqual(@as(u16, 0x178), ee1.spi0_rxi);
+        try std.testing.expectEqual(@as(u16, 0x183), ee1.xspi_cmp);
+        try std.testing.expectEqual(@as(u16, 0x185), ee1.can_rxf);
+        try std.testing.expectEqual(@as(u16, 0x1AE), ee1.adc0_scan_end);
+        try std.testing.expectEqual(@as(u16, 0x1BC), ee1.rsip_tadi);
+        try std.testing.expectEqual(@as(u16, 0x1DA), ee1.ceu_ceui);
+
+        // RA4T1 comprehensive events
+        try std.testing.expectEqual(@as(?u16, 0x00F), e4.icuIrq(14));
+        try std.testing.expectEqual(@as(?u16, null), e4.icuIrq(15));
+        try std.testing.expectEqual(@as(?u16, 0x027), e4.dmacInt(7));
+        try std.testing.expectEqual(@as(u16, 0x031), e4.fcu_frdyi);
+        try std.testing.expectEqual(@as(u16, 0x052), e4.iwdt_underflow);
+        try std.testing.expectEqual(@as(u16, 0x053), e4.wdt_underflow);
+        try std.testing.expectEqual(@as(u16, 0x059), e4.can_rxf);
+        try std.testing.expectEqual(@as(u16, 0x08E), e4.acmphs0_int);
+        try std.testing.expectEqual(@as(u16, 0x090), e4.acmphs2_int);
+        try std.testing.expectEqual(@as(u16, 0x0B7), e4.poeg0_event);
+        try std.testing.expectEqual(@as(u16, 0x160), e4.adc0_scan_end);
+        try std.testing.expectEqual(@as(u16, 0x1C4), e4.spi0_rxi);
+        try std.testing.expectEqual(@as(u16, 0x1DB), e4.doc_int);
+        try std.testing.expectEqual(@as(u16, 0x1DF), e4.i3c0_rx);
+    }
+
+    test "sysc covers PLL2, domain clock dividers, and LPM registers across all 4 MCUs" {
+        const s_d2 = tm.sysc.forDevice(.ra8d2);
+        const s_p1 = tm.sysc.forDevice(.ra8p1);
+        const s_e1 = tm.sysc.forDevice(.ra8e1);
+        const s_t1 = tm.sysc.forDevice(.ra4t1);
+
+        try std.testing.expectEqual(@as(?u32, 0x4001_E024), s_d2.sckdivcr2);
+        try std.testing.expectEqual(@as(u32, 0x4001_E026), s_d2.sckscr);
+        try std.testing.expectEqual(@as(?u32, 0x4001_E04A), s_d2.pll2cr);
+        try std.testing.expectEqual(@as(?u32, 0x4001_E0C8), s_d2.pll2ccr);
+        try std.testing.expectEqual(@as(?u32, 0x4001_E04E), s_d2.pll2ccr2);
+        try std.testing.expectEqual(@as(?u32, 0x4001_E055), s_d2.scickcr);
+        try std.testing.expectEqual(@as(?u32, 0x4001_E057), s_d2.spickcr);
+        try std.testing.expectEqual(@as(?u32, 0x4001_E05F), s_d2.lcdckcr);
+        try std.testing.expectEqual(@as(?u32, 0x4001_E076), s_d2.canfdckcr);
+        try std.testing.expectEqual(@as(?u32, 0x4001_E077), s_d2.usb60ckcr);
+        try std.testing.expectEqual(@as(?u32, 0x4001_E078), s_d2.i3cckcr);
+        try std.testing.expectEqual(@as(u32, 0x4001_E00C), s_d2.sbycr);
+        try std.testing.expectEqual(@as(u32, 0x4001_EA00), s_d2.dpsbycr);
+        try std.testing.expectEqual(@as(?u32, 0x4001_EA90), s_d2.lpscr);
+        // NPU power-domain control is RA8P1-only
+        try std.testing.expectEqual(@as(?u32, null), s_d2.pdctrnpu);
+        try std.testing.expectEqual(@as(?u32, 0x4001_E114), s_p1.pdctrnpu);
+
+        // RA8E1 has PLL2CCR at 0x048 (distinct from RA8D2 0x0C8)
+        try std.testing.expectEqual(@as(?u32, 0x4001_E048), s_e1.pll2ccr);
+        try std.testing.expectEqual(@as(?u32, null), s_e1.eswckcr);
+
+        // RA4T1 has shifted DPSBYCR (0x400) and I3CCKCR (0x079), no PLL2
+        try std.testing.expectEqual(@as(u32, 0x4001_E400), s_t1.dpsbycr);
+        try std.testing.expectEqual(@as(?u32, 0x4001_E079), s_t1.i3cckcr);
+        try std.testing.expectEqual(@as(?u32, null), s_t1.pll2cr);
+        try std.testing.expectEqual(@as(?u32, null), s_t1.sckdivcr2);
+    }
+
+    test "pinmux models PORT/PFS/PMISC geometry, PWPR unlock, PSEL encodings, and 3-step routing" {
+        const pm8 = tm.pinmux.forDevice(.ra8d2);
+        const pme1 = tm.pinmux.forDevice(.ra8e1);
+        const pm4 = tm.pinmux.forDevice(.ra4t1);
+
+        try std.testing.expectEqual(@as(?u32, 0x4040_0000), pm8.portBase(0));
+        try std.testing.expectEqual(@as(?u32, 0x4040_01C0), pm8.portBase(14));
+        try std.testing.expectEqual(@as(?u32, null), pm8.portBase(15));
+        try std.testing.expectEqual(@as(?u32, 0x4040_0800), pm8.pfsAddr(0, 0));
+        try std.testing.expectEqual(@as(?u32, 0x4040_0844), pm8.pfsAddr(1, 1));
+        try std.testing.expectEqual(@as(u32, 0x4040_0D0C), pm8.pwprAddr());
+        try std.testing.expectEqual(@as(u32, 0x4040_0D14), pm8.pwprsAddr());
+        try std.testing.expectEqual(@as(?u32, 0x4040_0D30), pm8.pmsarAddr(0));
+
+        // RA8E1 has 10 ports (0..9)
+        try std.testing.expect(pme1.hasPort(9));
+        try std.testing.expect(!pme1.hasPort(10));
+
+        // RA4T1 has 0x4008_0000 base, sparse ports 0..5 & 8, PWPR +0x003, PWPRS +0x005
+        try std.testing.expectEqual(@as(?u32, 0x4008_0000), pm4.portBase(0));
+        try std.testing.expectEqual(@as(?u32, null), pm4.portBase(6));
+        try std.testing.expectEqual(@as(?u32, null), pm4.portBase(7));
+        try std.testing.expectEqual(@as(?u32, 0x4008_0100), pm4.portBase(8));
+        try std.testing.expectEqual(@as(?u32, 0x4008_0880), pm4.pfsAddr(2, 0));
+        try std.testing.expectEqual(@as(u32, 0x4008_0D03), pm4.pwprAddr());
+        try std.testing.expectEqual(@as(u32, 0x4008_0D05), pm4.pwprsAddr());
+        try std.testing.expectEqual(@as(?u32, 0x4008_0D10), pm4.pmsarAddr(0));
+
+        // Pin pack/unpack & flat index
+        const p501 = tm.pinmux.Pin{ .port = 5, .pin = 1 };
+        try std.testing.expectEqual(@as(u16, 0x0501), p501.toRaw());
+        try std.testing.expectEqual(@as(?tm.pinmux.Pin, p501), tm.pinmux.Pin.fromRaw(0x0501));
+        try std.testing.expectEqual(@as(?tm.pinmux.Pin, null), tm.pinmux.Pin.fromRaw(0x0510));
+        try std.testing.expectEqual(@as(u16, 81), p501.flatIndex());
+
+        // Glitch-free 3-step PSEL routing sequence (HUM 20.2.4)
+        const steps = tm.pinmux.pfs.routeSteps(tm.pinmux.psel.sci_even, tm.pinmux.Dscr.high_speed_high.bits());
+        try std.testing.expectEqual(@as(u32, 0x0000_0800), steps[0]);
+        try std.testing.expectEqual(@as(u32, 0x0400_0800), steps[1]);
+        try std.testing.expectEqual(@as(u32, 0x0401_0800), steps[2]);
+        try std.testing.expectEqual(tm.pinmux.psel.sci_even, tm.pinmux.pfs.decodePsel(steps[2]));
+    }
+
+    test "board profiles cover CPU1 CTCM/STCM, RA8D2 non-SDRAM profile, and RA8E1 UIDR/OSPI XIP" {
+        // Dual-core profiles carry 64 KiB CPU1 CTCM/STCM
+        for ([_]tm.board.Profile{ .ek_ra8d2_dualcore, .ra8d2_dualcore_no_sdram, .ra8p1_dap_ereader }) |prof| {
+            const b = tm.board.BoardMemmap.fromProfile(prof);
+            try b.validateForDevice(prof.deviceId());
+            try std.testing.expectEqual(tm.board.Region{ .base = 0x0000_0000, .size = 64 * 1024 }, b.cpu1_ctcm.?);
+            try std.testing.expectEqual(tm.board.Region{ .base = 0x2000_0000, .size = 64 * 1024 }, b.cpu1_stcm.?);
+        }
+
+        // Non-SDRAM RA8D2 dual-core profile (for ra8-espresso-controller)
+        const no_sdram = tm.board.ra8d2_dualcore_no_sdram;
+        try std.testing.expect(!no_sdram.has_sdram);
+        try std.testing.expect(no_sdram.sdram.isEmpty());
+        try no_sdram.validateForDevice(.ra8d2);
+
+        var bad_no_sdram = no_sdram;
+        bad_no_sdram.sdram.size = 0x1000;
+        try std.testing.expectError(error.ExceedsSiliconCapacity, bad_no_sdram.validate());
+
+        var bad_ctcm = no_sdram;
+        bad_ctcm.cpu1_ctcm = .{ .base = 0x0000_0000, .size = 128 * 1024 }; // > 64 KiB M33 CTCM
+        try std.testing.expectError(error.ExceedsSiliconCapacity, bad_ctcm.validate());
+
+        // RA8E1 UIDR + OSPI CS0/CS1 XIP windows
+        const e1 = tm.board.fpb_ra8e1;
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x0300_8190, .size = 0x10 }, e1.uidr.?);
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x8000_0000, .size = 0x1000_0000 }, e1.ospi_cs0.?);
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x9000_0000, .size = 0x1000_0000 }, e1.ospi_cs1.?);
+
+        // RA4T1 UIDR present, OSPI rejected
+        const t1 = tm.board.fpb_ra4t1;
+        try std.testing.expectEqual(tm.board.Region{ .base = 0x0100_8190, .size = 0x10 }, t1.uidr.?);
+        var t1_ospi = t1;
+        t1_ospi.ospi_cs0 = .{ .base = 0x8000_0000, .size = 0x1000 };
+        try std.testing.expectError(error.ExceedsSiliconCapacity, t1_ospi.validate());
     }
 };

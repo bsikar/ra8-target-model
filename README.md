@@ -9,7 +9,7 @@ Zero-dependency Zig Renesas RA target model (`RA8D2`, `RA8P1`, `RA8E1`, `RA4T1`)
 ## Usage
 
 ```bash
-zig fetch --save https://github.com/bsikar/ra8-target-model/archive/refs/tags/v0.1.3.tar.gz
+zig fetch --save https://github.com/bsikar/ra8-target-model/archive/refs/tags/v0.1.4.tar.gz
 ```
 
 ```zig
@@ -28,18 +28,20 @@ pub fn main() !void {
     std.debug.assert(tm.bus.forDevice(.ra4t1).pscu_base == 0x400E_0000);
     std.debug.assert(tm.sysc.forDevice(.ra8e1).prcr_ns.? == 0x5001_E3FE);
     std.debug.assert(tm.periph.hasSciChannel(.ra8e1, 9) and tm.irq.consoleSciEvents(.ra8d2).rxi == 0x2FC);
+    std.debug.assert(tm.pinmux.forDevice(.ra8d2).pwprAddr() == 0x4040_0D0C);
 }
 ```
 
 ## Modules
 
-- `board`: Dual-core (`ek_ra8d2`, `ek_ra8d2_dualcore`, `ra8p1`, `ra8p1_dap_ereader`) and single-core (`fpb_ra8e1`, `fpb_ra4t1`) memory maps and comptime TrustZone/bounds validators.
+- `board`: Dual-core (`ek_ra8d2`, `ek_ra8d2_dualcore`, `ra8d2_dualcore_no_sdram`, `ra8p1`, `ra8p1_dap_ereader`) and single-core (`fpb_ra8e1`, `fpb_ra4t1`) memory maps and comptime TrustZone/bounds validators.
 - `bus`: Top-level RA8/RA4 peripheral, IDAU, PSCU, ICU, and PPB base addresses via `forDevice(id)`.
 - `device`: `DeviceId` (`ra8d2`, `ra8p1`, `ra8e1`, `ra4t1`) parsing, core/NPU capabilities, clock ceilings, SRAM banks, and capacities.
-- `irq`: Per-device ICU/NVIC geometry, `IELSR` masks, console SCI events, and verified ELC/ICU event tables.
-- `periph`: Peripheral instance counts (`countsFor`), sparse SCI channel tables, register windows, and MSTP bits (`forDevice`).
+- `irq`: Per-device ICU/NVIC geometry, `IELSR` masks, console SCI events, and complete verified ELC/ICU event tables.
+- `periph`: Peripheral instance counts (`countsFor`), sparse SCI channel tables, MSTP-gated register families, and always-on system blocks (`forDevice`).
+- `pinmux`: `R_PORT`, `R_PFS` (`PmnPFS` bit layout & 3-step routing), `R_PMISC` (`PWPR`/`PWPRS`/`PMSAR`), `Pin`, and canonical 5-bit `PSEL` encodings (`forDevice`).
 - `seam_symbols`: Canonical ELF, linker, IPC mailbox, DFU, and RTOS seam symbol names and validators.
-- `sysc`: Device-aware `R_SYSTEM` register offsets/addresses and secure/non-secure `PRCR` helpers (`forDevice`).
+- `sysc`: Device-aware `R_SYSTEM` clock-tree, PLL1/PLL2, domain clock dividers, LPM, LVD, reset, and `PRCR` helpers (`forDevice`).
 
 ## Build & Test
 
